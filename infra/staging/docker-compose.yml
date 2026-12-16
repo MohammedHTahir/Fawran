@@ -1,0 +1,123 @@
+name: fawran-staging
+
+services:
+  api-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: fawran
+      POSTGRES_PASSWORD: ${API_DB_PASSWORD}
+      POSTGRES_DB: fawran
+    volumes:
+      - fawran_api_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fawran -d fawran"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  blnk-db:
+    image: postgres:16-alpine
+    profiles: ["local-blnk"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: blnk
+      POSTGRES_PASSWORD: ${BLNK_DB_PASSWORD:-unused}
+      POSTGRES_DB: blnk
+    volumes:
+      - fawran_blnk_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blnk -d blnk"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  blnk-redis:
+    image: redis:7.2-alpine
+    profiles: ["local-blnk"]
+    restart: unless-stopped
+    volumes:
+      - fawran_blnk_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  blnk-server:
+    image: ghcr.io/blnkfinance/blnk:0.15.7
+    profiles: ["local-blnk"]
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["blnk migrate up && exec blnk start"]
+    depends_on:
+      blnk-db:
+        condition: service_healthy
+      blnk-redis:
+        condition: service_healthy
+    ports:
+      # Loopback only (used by setup-hetzner.sh for ledger provisioning)
+      - "127.0.0.1:5001:5001"
+    volumes:
+      - ./blnk.json:/blnk.json:ro
+
+  blnk-worker:
+    image: ghcr.io/blnkfinance/blnk:0.15.7
+    profiles: ["local-blnk"]
+    restart: unless-stopped
+    entrypoint: ["blnk", "workers"]
+    depends_on:
+      blnk-db:
+        condition: service_healthy
+      blnk-redis:
+        condition: service_healthy
+      blnk-server:
+        condition: service_started
+    volumes:
+      - ./blnk.json:/blnk.json:ro
+
+  api:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: ./.env.staging
+        required: false
+    depends_on:
+      api-db:
+        condition: service_healthy
+    ports:
+      # Loopback only; public traffic enters through Caddy (or an existing host proxy)
+      - "127.0.0.1:${API_HOST_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health/ready | grep -q ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - fawran_caddy_data:/data
+      - fawran_caddy_config:/config
+
+volumes:
+  fawran_api_pg:
+  fawran_blnk_pg:
+  fawran_blnk_redis:
+  fawran_caddy_data:
+  fawran_caddy_config:

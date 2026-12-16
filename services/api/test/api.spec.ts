@@ -158,6 +158,12 @@ describe('API flow', () => {
     await request(s).post('/wallet/requests/'+cancelled.body.id+'/cancel').set(h(dana)).send({}).expect(404);
     await request(s).post('/wallet/requests/'+cancelled.body.id+'/cancel').set(h(charlie)).send({}).expect(201);
     await request(s).post('/wallet/requests/'+cancelled.body.id+'/accept').set(h(dana)).send({}).expect(400);
+
+    // Accepting a payment request with insufficient funds must revert from 'processing' back to 'pending'
+    const tooLarge = await request(s).post('/wallet/requests').set(h(charlie,'request-0004'))
+      .send({...body,amount:999_999}).expect(201);
+    await request(s).post('/wallet/requests/'+tooLarge.body.id+'/accept').set(h(dana)).send({}).expect(422);
+    await request(s).post('/wallet/requests/'+tooLarge.body.id+'/cancel').set(h(charlie)).send({}).expect(201);
   });
 
   it('top-up replay posts to the ledger once and rejects changed payloads', async () => {

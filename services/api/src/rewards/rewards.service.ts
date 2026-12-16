@@ -66,7 +66,8 @@ export class RewardsService {
   }
 
   async summary(userId: string) {
-    await this.expireDue(100);
+    // Do not run global expireDue() here: it locks the single reward:system:expiry row
+    // across all users. Run `npm run rewards:expire` from a scheduled worker instead.
     const client = await this.pool.connect();
     let inviteCode: string;
     try {

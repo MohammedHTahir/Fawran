@@ -4,7 +4,7 @@ import {
 import { createHash, randomUUID } from 'crypto';
 import { Pool } from 'pg';
 import { Inject } from '@nestjs/common';
-import { PG_POOL, SYSTEM_PROVIDER_ACCOUNT } from '../db/db.module';
+import { PG_POOL, SYSTEM_PROVIDER_ACCOUNT, systemProviderAccount } from '../db/db.module';
 import { LedgerPort } from './ledger.port';
 import { TransferInput } from './ledger.types';
 import { getMarketByCurrency } from '../markets/market-registry';
@@ -94,7 +94,7 @@ export class BlnkLedgerAdapter implements LedgerPort {
       return known.rows[0].blnk_balance_id as string;
     }
 
-    if (localAccountId === SYSTEM_PROVIDER_ACCOUNT) {
+    if (localAccountId === SYSTEM_PROVIDER_ACCOUNT || localAccountId === systemProviderAccount(currency)) {
       const remote = await this.request(`/balances/${encodeURIComponent(cfg.systemBalanceId)}`);
       if (remote.ledger_id !== cfg.ledgerId || remote.currency !== currency) {
         throw new ServiceUnavailableException(`Configured Blnk system balance must belong to the ${currency} ledger and use ${currency}`);
@@ -233,10 +233,12 @@ export class BlnkLedgerAdapter implements LedgerPort {
     if (!Number.isSafeInteger(t.amount) || t.amount <= 0) throw new BadRequestException('Amount must be a positive integer currency minor units');
     if (t.from === t.to) throw new BadRequestException('Cannot transfer to the same account');
     if (!t.idemKey || t.idemKey.length > 512) throw new BadRequestException('Invalid idempotency key');
-    const accounts = await this.pool.query('select id, currency from accounts where id=$1 or id=$2', [t.from, t.to]);
+    const accounts = await this.pool.query('select id, kind, currency from accounts where id=$1 or id=$2', [t.from, t.to]);
     if (accounts.rows.length !== 2 || accounts.rows[0].currency !== accounts.rows[1].currency) {
       throw new BadRequestException('Blnk transfers require two accounts with the same currency');
     }
+    const fromAccount = accounts.rows.find((row: any) => row.id === t.from);
+    const allowOverdraft = fromAccount?.kind === 'system';
     const currency = String(accounts.rows[0].currency);
     if (t.currency && t.currency !== currency) throw new BadRequestException('Transfer currency does not match account currency');
     const cfg = this.config(currency);
@@ -260,7 +262,7 @@ export class BlnkLedgerAdapter implements LedgerPort {
           body: JSON.stringify({
             precise_amount: t.amount, precision: cfg.precision, currency,
             source: from, destination: to, reference, description: t.memo ?? t.kind,
-            skip_queue: true, allow_overdraft: false,
+            skip_queue: true, allow_overdraft: allowOverdraft,
             meta_data: { fawran_kind: t.kind },
           }),
         });
@@ -322,9 +324,11 @@ export class BlnkLedgerAdapter implements LedgerPort {
         const txnId = transaction?.transaction_id ?? transaction?.id;
         if (status === 'APPLIED' && typeof txnId === 'string') {
           await this.markOperation(row.idempotency_key, 'applied', txnId);
+          await this.reconcileUpstream(row.idempotency_key, 'applied', txnId);
           summary.applied++;
         } else if (status === 'REJECTED' || status === 'VOID') {
           await this.markOperation(row.idempotency_key, 'failed', typeof txnId === 'string' ? txnId : undefined, status);
+          await this.reconcileUpstream(row.idempotency_key, 'failed');
           summary.failed++;
         } else if (PENDING.has(status)) {
           await this.markOperation(row.idempotency_key, 'pending', typeof txnId === 'string' ? txnId : undefined);
@@ -340,6 +344,43 @@ export class BlnkLedgerAdapter implements LedgerPort {
       }
     }
     return summary;
+  }
+
+  /** Propagate terminal Blnk reconciliation results to upstream records left in 'processing'. */
+  private async reconcileUpstream(idempotencyKey: string, status: 'applied' | 'failed', txnId?: string) {
+    if (status === 'applied' && txnId) {
+      await this.pool.query(
+        `update payment_attempts set status='succeeded', ledger_txn_id=coalesce(ledger_txn_id,$2), updated_at=now()
+         where idempotency_key=$1 and status='processing'`,
+        [idempotencyKey, txnId],
+      );
+      if (idempotencyKey.startsWith('link:')) {
+        const linkId = idempotencyKey.slice('link:'.length);
+        await this.pool.query(
+          `update payment_links set status='paid', paid_txn=coalesce(paid_txn,$2)
+           where id=$1 and status='processing'`,
+          [linkId, txnId],
+        );
+      } else if (idempotencyKey.startsWith('p2p-request:')) {
+        const requestId = idempotencyKey.slice('p2p-request:'.length);
+        await this.pool.query(
+          `update wallet_payment_requests set status='accepted', ledger_txn_id=coalesce(ledger_txn_id,$2), updated_at=now()
+           where id=$1 and status='processing'`,
+          [requestId, txnId],
+        );
+      }
+      return;
+    }
+    // For P2P requests (no external PSP charge), a definitive ledger rejection safely returns the request to pending.
+    // Top-ups and payment links stay in 'processing' when a PSP charge succeeded but ledger posting was rejected.
+    if (status === 'failed' && idempotencyKey.startsWith('p2p-request:')) {
+      const requestId = idempotencyKey.slice('p2p-request:'.length);
+      await this.pool.query(
+        `update wallet_payment_requests set status='pending', updated_at=now()
+         where id=$1 and status='processing' and ledger_txn_id is null`,
+        [requestId],
+      );
+    }
   }
 
   async history(accountId: string, limit = 50) {
@@ -358,31 +399,46 @@ export class BlnkLedgerAdapter implements LedgerPort {
         sort_by: 'created_at', sort_order: 'desc', limit: pageSize,
       }) }),
     ]);
-    const rows = [...this.rows(debits), ...this.rows(credits)];
-    const unique = new Map<string, any>();
-    for (const row of rows) {
+    const deduped = new Map<string, any>();
+    for (const row of [...this.rows(debits), ...this.rows(credits)]) {
       const id = row.transaction_id ?? row.id;
-      if (!id || unique.has(id)) continue;
-      let detail = row;
-      // Some filter responses omit precise_amount. Never reconstruct piasters from
-      // the floating display amount; fetch the authoritative transaction record.
-      if (!Number.isSafeInteger(detail.precise_amount)) {
+      if (id && !deduped.has(id)) deduped.set(id, row);
+    }
+    const candidates = [...deduped.entries()];
+    const resolved: Array<{ id: string; row: any; detail: any }> = [];
+    const batchSize = 5;
+    for (let i = 0; i < candidates.length; i += batchSize) {
+      const batch = candidates.slice(i, i + batchSize);
+      const batchResults = await Promise.all(batch.map(async ([id, row]) => {
+        if (Number.isSafeInteger(row.precise_amount)) return { id, row, detail: row };
+        // Some filter responses omit precise_amount. Never reconstruct piasters from
+        // the floating display amount and never silently drop rows on fetch failure.
         try {
           const fetched = await this.request(`/transactions/${encodeURIComponent(id)}`);
-          detail = fetched.data ?? fetched;
-        } catch { continue; }
-      }
+          return { id, row, detail: fetched.data ?? fetched };
+        } catch (error) {
+          throw new ServiceUnavailableException(
+            `Unable to load authoritative Blnk transaction details for ${id}: ${error instanceof Error ? error.message : 'fetch failed'}`,
+          );
+        }
+      }));
+      resolved.push(...batchResults);
+    }
+    const items: Array<{ id: string; kind: string; memo: string | null; createdAt: Date | string; amount: number; currency: string }> = [];
+    for (const { id, row, detail } of resolved) {
       if (detail.status !== 'APPLIED' || !Number.isSafeInteger(detail.precise_amount)) continue;
       const precise = detail.precise_amount;
       const source = detail.source ?? row.source;
-      unique.set(id, {
-        id, kind: detail.meta_data?.fawran_kind ?? row.meta_data?.fawran_kind ?? detail.description ?? row.description ?? 'transfer',
+      items.push({
+        id,
+        kind: detail.meta_data?.fawran_kind ?? row.meta_data?.fawran_kind ?? detail.description ?? row.description ?? 'transfer',
         memo: detail.description ?? row.description ?? null,
         createdAt: detail.created_at ?? row.created_at,
-        amount: source === remoteId ? -precise : precise, currency,
+        amount: source === remoteId ? -precise : precise,
+        currency,
       });
     }
-    return [...unique.values()].sort((a, b) =>
+    return items.sort((a, b) =>
       new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, pageSize);
   }
 }

@@ -1,0 +1,32 @@
+export const COLORS = {
+  bg: '#08090D',
+  bgDeep: '#050609',
+  sheet: '#12131A',
+  sheetElevated: '#171923',
+  glass: 'rgba(255, 255, 255, 0.055)',
+  glassStrong: 'rgba(255, 255, 255, 0.09)',
+  glassActive: 'rgba(255, 255, 255, 0.14)',
+  border: 'rgba(255, 255, 255, 0.09)',
+  borderStrong: 'rgba(255, 255, 255, 0.16)',
+  crimson: '#B8293D',
+  crimsonGlow: '#7D1928',
+  slateGlow: '#1A243B',
+  white: '#FFFFFF',
+  text: '#F7F8FA',
+  textMuted: '#8E93A4',
+  textSubtle: 'rgba(255, 255, 255, 0.44)',
+  positive: '#34D399',
+  positiveBg: 'rgba(52, 211, 153, 0.14)',
+  danger: '#F87171',
+  dangerBg: 'rgba(248, 113, 113, 0.14)',
+  amber: '#FBBF24',
+  dockBg: 'rgba(20, 21, 29, 0.94)',
+} as const;
+
+export const CURRENCY_SYMBOLS: Record<string, string> = {
+  EGP: 'EGP',
+  AED: 'AED',
+  SAR: 'SAR',
+  GBP: '£',
+  USD: '$',
+};

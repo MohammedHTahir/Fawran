@@ -4,13 +4,14 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/main.js",
+    "start": "node dist/src/main.js",
     "dev": "ts-node src/main.ts",
     "test": "jest --runInBand",
     "ledger:reconcile": "ts-node src/ledger/reconcile-blnk.ts",
     "db:migrate": "ts-node src/db/migrate.ts",
     "auth:cleanup": "ts-node src/auth/cleanup.ts",
-    "ledger:verify": "ts-node src/ledger/verify-integrity.ts"
+    "ledger:verify": "ts-node src/ledger/verify-integrity.ts",
+    "rewards:expire": "ts-node src/rewards/expire-rewards.ts"
   },
   "jest": {
     "preset": "ts-jest",

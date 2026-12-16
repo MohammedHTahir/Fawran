@@ -12,6 +12,9 @@
     "preview": {
       "distribution": "internal",
       "channel": "preview",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://fawran.5.222.78.67.nip.io"
+      },
       "android": {
         "buildType": "apk"
       }

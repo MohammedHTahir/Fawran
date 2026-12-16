@@ -11,7 +11,7 @@ async function main() {
   try {
     const ledger = app.get(LedgerService);
     const result = await ledger.verifyIntegrity();
-    process.stdout.write(JSON.stringify(result, null, 2) + '\\n');
+    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     if (!result.ok) process.exitCode = 2;
   } finally {
     await app.close();
@@ -19,6 +19,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  process.stderr.write(`Ledger integrity verification failed: ${error instanceof Error ? error.message : 'unknown error'}\\n`);
+  process.stderr.write(`Ledger integrity verification failed: ${error instanceof Error ? error.message : 'unknown error'}\n`);
   process.exitCode = 1;
 });

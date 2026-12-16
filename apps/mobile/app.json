@@ -5,7 +5,8 @@
     "scheme": "fawran",
     "version": "0.2.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#070709",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": false,
@@ -14,7 +15,7 @@
     "android": {
       "package": "com.fawran.app",
       "adaptiveIcon": {
-        "backgroundColor": "#0B6B64"
+        "backgroundColor": "#070709"
       }
     },
     "plugins": [

@@ -63,7 +63,7 @@ describe('BlnkLedgerAdapter', () => {
         const payload = JSON.parse(String(init?.body));
         if (txns.has(payload.reference)) return json({ error_detail: { code: 'TXN_DUPLICATE_REFERENCE' } }, 400);
         const amount = payload.precise_amount;
-        if ((remoteBalances.get(payload.source) ?? 0) < amount) {
+        if (!payload.allow_overdraft && (remoteBalances.get(payload.source) ?? 0) < amount) {
           return json({ error_detail: { code: 'TXN_INSUFFICIENT_FUNDS' } }, 400);
         }
         remoteBalances.set(payload.source, (remoteBalances.get(payload.source) ?? 0) - amount);
@@ -156,5 +156,67 @@ describe('BlnkLedgerAdapter', () => {
       from: 'sys:provider', to: 'acct_blnk_test_1', amount: 251,
       idemKey: 'adapter-test-transfer-01', kind: 'topup',
     })).rejects.toThrow(/different request/);
+  });
+
+  it('maps non-EGP system provider accounts and allows overdraft only for system accounts', async () => {
+    const aedUser = await adapter.createAccount(null, 'user', 'AED');
+    remoteBalances.set('bln_system_aed', 0);
+    const funded = await adapter.transfer({
+      from: 'sys:provider:AED', to: aedUser, amount: 500, currency: 'AED',
+      idemKey: 'adapter-aed-system-overdraft-01', kind: 'link_payment',
+    });
+    expect(funded.replayed).toBe(false);
+    expect(await adapter.balance(aedUser)).toBe(500);
+    const mapping = await pool.query(
+      'select blnk_balance_id, ledger_id from ledger_account_mappings where local_account_id=$1',
+      ['sys:provider:AED'],
+    );
+    expect(mapping.rows[0]).toEqual({ blnk_balance_id: 'bln_system_aed', ledger_id: 'ldg_aed' });
+
+    const aedUser2 = await adapter.createAccount(null, 'user', 'AED');
+    await expect(adapter.transfer({
+      from: aedUser, to: aedUser2, amount: 999, currency: 'AED',
+      idemKey: 'adapter-aed-user-overdraft-01', kind: 'p2p',
+    })).rejects.toThrow(/Insufficient funds/);
+  });
+
+  it('propagates reconciled Blnk transactions to upstream processing records', async () => {
+    const linkId = 'link-reconcile-1';
+    const key = `link:${linkId}`;
+    const reference = `fawran_${require('crypto').createHash('sha256').update(key).digest('hex')}`;
+    await pool.query(
+      `insert into payment_links (id, code, merchant_account, amount, status, currency)
+       values ($1, 'rec0de1', 'acct_blnk_test_1', 300, 'processing', 'EGP')`,
+      [linkId],
+    );
+    await pool.query(
+      `insert into ledger_operations (idempotency_key, request_fingerprint, blnk_reference, status)
+       values ($1, 'fp-link', $2, 'pending')`,
+      [key, reference],
+    );
+    txns.set(reference, { transaction_id: 'txn_link_reconciled', reference, status: 'APPLIED', precise_amount: 300 });
+    const summary = await adapter.reconcilePending();
+    expect(summary.applied).toBeGreaterThanOrEqual(1);
+    const updatedLink = await pool.query('select status, paid_txn from payment_links where id=$1', [linkId]);
+    expect(updatedLink.rows[0]).toEqual({ status: 'paid', paid_txn: 'txn_link_reconciled' });
+  });
+
+  it('fails explicitly instead of silently dropping history entries when detail fetch fails', async () => {
+    const baseFetch = global.fetch;
+    global.fetch = jest.fn(async (input: any, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/transactions/filter')) {
+        return json({ data: [{ transaction_id: 'txn_missing_detail', source: 'bln_system', destination: 'bln_user_1', status: 'APPLIED' }] });
+      }
+      if (url.includes('/transactions/txn_missing_detail')) {
+        return json({ error: 'downstream failure' }, 500);
+      }
+      return (baseFetch as any)(input, init);
+    }) as any;
+    try {
+      await expect(adapter.history('acct_blnk_test_1')).rejects.toThrow(/Unable to load authoritative Blnk transaction details/);
+    } finally {
+      global.fetch = baseFetch;
+    }
   });
 });

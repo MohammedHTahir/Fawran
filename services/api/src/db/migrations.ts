@@ -713,17 +713,19 @@ export async function runMigrations(pool: Pool): Promise<{ applied: number[]; cu
       const check = await client.query('select version from schema_migrations where version=$1', [migration.version]);
       if (!check.rows.length) {
         await client.query(migration.sql);
-        for (const constraint of INTEGRITY_CONSTRAINTS) {
-          const present = await client.query(
-            'select constraint_name from information_schema.table_constraints where table_name = $1 and constraint_name = $2',
-            [constraint.table, constraint.name],
-          );
-          if (!present.rows.length) {
-            try {
-              await client.query(constraint.sql);
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error);
-              if (!message.includes(constraint.name) || !/already exists|duplicate/i.test(message)) throw error;
+        if (migration.version === 1) {
+          for (const constraint of INTEGRITY_CONSTRAINTS) {
+            const present = await client.query(
+              'select constraint_name from information_schema.table_constraints where table_schema = current_schema() and table_name = $1 and constraint_name = $2',
+              [constraint.table, constraint.name],
+            );
+            if (!present.rows.length) {
+              try {
+                await client.query(constraint.sql);
+              } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                if (!message.includes(constraint.name) || !/already exists|duplicate/i.test(message)) throw error;
+              }
             }
           }
         }

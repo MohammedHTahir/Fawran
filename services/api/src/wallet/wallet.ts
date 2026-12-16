@@ -54,11 +54,11 @@ export class WalletController {
   @Get('wallets')
   async wallets(@CurrentUser() u: AuthUser) {
     const result = await this.pool.query(
-      'select id, currency, balance, created_at from accounts where owner_id=$1 order by currency', [u.id]);
-    return result.rows.map((row: any) => ({
-      accountId: row.id, currency: row.currency, balance: Number(row.balance), unit: 'minor',
+      'select id, currency, created_at from accounts where owner_id=$1 order by currency', [u.id]);
+    return Promise.all(result.rows.map(async (row: any) => ({
+      accountId: row.id, currency: row.currency, balance: await this.ledger.balance(row.id), unit: 'minor',
       createdAt: row.created_at,
-    }));
+    })));
   }
 
   @Post('wallets')
@@ -241,12 +241,27 @@ export class WalletController {
       throw new BadRequestException('Payment request cannot be accepted from status ' + request.status);
     }
     await this.pool.query("update wallet_payment_requests set status='processing',updated_at=now() where id=$1 and status='pending'", [id]);
-    const fromAccount = u.defaultCurrency === request.currency ? u.accountId : await this.accountForCurrency(u.id,request.currency);
-    const toAccount = await this.accountForCurrency(request.requester_id,request.currency);
-    const transfer = await this.ledger.transfer({
-      from:fromAccount,to:toAccount,amount:Number(request.amount),currency:request.currency,
-      idemKey:'p2p-request:' + id,kind:'p2p',memo:request.note || 'Accepted payment request',
-    });
+    let transfer: { txnId: string; replayed: boolean };
+    let fromAccount: string;
+    try {
+      fromAccount = u.defaultCurrency === request.currency ? u.accountId : await this.accountForCurrency(u.id,request.currency);
+      const toAccount = await this.accountForCurrency(request.requester_id,request.currency);
+      transfer = await this.ledger.transfer({
+        from:fromAccount,to:toAccount,amount:Number(request.amount),currency:request.currency,
+        idemKey:'p2p-request:' + id,kind:'p2p',memo:request.note || 'Accepted payment request',
+      });
+    } catch (error) {
+      // Revert to pending on definitive client/balance rejections (e.g. InsufficientFunds 422)
+      // so the request is not wedged in 'processing'. Uncertain 5xx errors stay 'processing' for retry.
+      const status = error instanceof HttpException ? error.getStatus() : 500;
+      if (status === 400 || status === 404 || status === 422) {
+        await this.pool.query(
+          "update wallet_payment_requests set status='pending',updated_at=now() where id=$1 and status='processing' and ledger_txn_id is null",
+          [id],
+        );
+      }
+      throw error;
+    }
     await this.pool.query("update wallet_payment_requests set status='accepted',ledger_txn_id=$2,updated_at=now() where id=$1 and status='processing'", [id,transfer.txnId]);
     return {requestId:id,txnId:transfer.txnId,replayed:transfer.replayed,status:'accepted',
       currency:request.currency,balance:await this.ledger.balance(fromAccount)};
