@@ -19,7 +19,7 @@ import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLen
 import { createPublicKey, randomUUID } from 'crypto';
 import * as jwt from 'jsonwebtoken';
 import { Pool } from 'pg';
-import { AuthGuard, AuthModule, AuthUser, CurrentUser, normalizePhone } from '../auth/auth';
+import { AuthGuard, AuthModule, AuthService, AuthUser, CurrentUser, normalizePhone } from '../auth/auth';
 import { PG_POOL } from '../db/db.module';
 
 export type SupportedOnchainNetwork = 'base-sepolia' | 'base';
@@ -45,6 +45,15 @@ const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a116
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TX_HASH_RE = /^0x[a-fA-F0-9]{64}$/;
 const HANDLE_RE = /^[a-z0-9_]{3,24}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const DISPLAY_USD_RATES: Record<string, number> = {
+  USD: 1,
+  EGP: 49.5,
+  AED: 3.6725,
+  SAR: 3.75,
+  GBP: 0.79,
+};
 
 export function getOnchainConfig(): OnchainNetworkConfig {
   const rawChain = (process.env.ONCHAIN_NETWORK ?? 'base-sepolia').trim().toLowerCase();
@@ -67,7 +76,6 @@ export function getOnchainConfig(): OnchainNetworkConfig {
     chainId: isMainnet ? 8453 : 84532,
     label: isMainnet ? 'Base Mainnet' : 'Base Sepolia Testnet',
     isTestnet: !isMainnet,
-    // Official Circle USDC contracts on Base Mainnet & Base Sepolia
     usdcAddress: (process.env.ONCHAIN_USDC_ADDRESS ?? (isMainnet
       ? '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
       : '0x036CbD53842c5426634e7929541eC2318f3dCF7e')).toLowerCase(),
@@ -88,9 +96,16 @@ export interface OnchainRpcPort {
   call(method: string, params: unknown[]): Promise<any>;
 }
 
+export interface VerifiedPrivyProfile {
+  privyUserId: string;
+  walletAddress: string;
+  email: string | null;
+  phone: string | null;
+}
+
 export const PRIVY_VERIFIER = 'PRIVY_VERIFIER';
 export interface PrivyVerifierPort {
-  verifyAndGetEmbeddedWallet(accessToken: string): Promise<{ privyUserId: string; walletAddress: string }>;
+  verifyAndGetEmbeddedWallet(accessToken: string): Promise<VerifiedPrivyProfile>;
 }
 
 class JsonRpcClient implements OnchainRpcPort {
@@ -146,7 +161,7 @@ class LivePrivyVerifier implements PrivyVerifierPort {
     return keys;
   }
 
-  async verifyAndGetEmbeddedWallet(accessToken: string): Promise<{ privyUserId: string; walletAddress: string }> {
+  async verifyAndGetEmbeddedWallet(accessToken: string): Promise<VerifiedPrivyProfile> {
     const { appId, appSecret } = this.credentials();
     const decoded = jwt.decode(accessToken, { complete: true }) as { header?: { kid?: string } } | null;
     const kid = decoded?.header?.kid;
@@ -191,11 +206,16 @@ class LivePrivyVerifier implements PrivyVerifierPort {
       evmWallets[0];
 
     if (!preferred?.address) {
-      throw new BadRequestException('No embedded EVM wallet found on your Privy account yet — create one in-app and retry');
+      throw new BadRequestException('Your non-custodial wallet is still initializing — please try again in a moment');
     }
+
+    const emailAcc = linked.find((a: any) => a?.type === 'email' && typeof a?.address === 'string');
+    const phoneAcc = linked.find((a: any) => a?.type === 'phone' && typeof a?.number === 'string');
     return {
       privyUserId,
       walletAddress: String(preferred.address).toLowerCase(),
+      email: emailAcc?.address ? String(emailAcc.address).trim().toLowerCase() : null,
+      phone: phoneAcc?.number ? String(phoneAcc.number).trim() : null,
     };
   }
 }
@@ -255,17 +275,30 @@ function normalizeHandle(raw?: string): string | null {
   return cleaned;
 }
 
+function deriveHandleCandidate(email: string | null, phone: string | null, addr: string): string {
+  const baseRaw = email ? email.split('@')[0] : phone ? `user_${phone.slice(-6)}` : `fawran_${addr.slice(2, 8)}`;
+  const cleaned = baseRaw.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 18);
+  return cleaned.length >= 3 ? cleaned : `fawran_${addr.slice(2, 8).toLowerCase()}`;
+}
+
 function unpadTopicAddress(topic: string): string {
   const hex = topic.toLowerCase().replace(/^0x/, '');
   return '0x' + hex.slice(-40);
 }
 
 function maskPhone(phone: string): string {
+  if (phone.startsWith('privy:')) return '';
   if (phone.length <= 6) return phone;
   return `${phone.slice(0, 4)}••••${phone.slice(-4)}`;
 }
 
-/** Convert 6-decimal USDC base units into USD minor units (cents, 2 decimals). */
+function maskEmail(email: string): string {
+  const [name, domain] = email.split('@');
+  if (!domain) return email;
+  const shown = name.length <= 2 ? name[0] ?? '' : name.slice(0, 2);
+  return `${shown}•••@${domain}`;
+}
+
 function usdcBaseUnitsToCents(baseUnits: bigint): number {
   const cents = baseUnits / 10_000n;
   if (cents > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -274,7 +307,6 @@ function usdcBaseUnitsToCents(baseUnits: bigint): number {
   return Number(cents);
 }
 
-/** Encode ERC-20 transfer(address to, uint256 value) calldata without external dependencies. */
 export function encodeErc20Transfer(toAddress: string, baseUnits: bigint): string {
   const cleanTo = toAddress.toLowerCase().replace(/^0x/, '').padStart(64, '0');
   const amountHex = baseUnits.toString(16).padStart(64, '0');
@@ -285,12 +317,76 @@ export function encodeErc20Transfer(toAddress: string, baseUnits: bigint): strin
 export class OnchainService {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
+    private readonly authService: AuthService,
     @Optional() @Inject(ONCHAIN_RPC) private readonly rpc: OnchainRpcPort = new JsonRpcClient(),
     @Optional() @Inject(PRIVY_VERIFIER) private readonly privy: PrivyVerifierPort = new LivePrivyVerifier(),
   ) {}
 
   config(): OnchainNetworkConfig {
     return getOnchainConfig();
+  }
+
+  rates() {
+    return { base: 'USD', rates: DISPLAY_USD_RATES, updatedAt: new Date().toISOString() };
+  }
+
+  /**
+   * Unified Single Sign-In: verifies a Privy access token, creates/finds the Fawran user
+   * & default USD wallet, binds their non-custodial Base address + @handle, and issues
+   * a standard Fawran session JWT + refreshToken in one step.
+   */
+  async loginWithPrivy(body: PrivySyncDto) {
+    const cfg = getOnchainConfig();
+    const verified = await this.privy.verifyAndGetEmbeddedWallet(body.privyAccessToken.trim());
+
+    // Look up existing binding by privy_user_id or wallet_address first
+    const existingBinding = (await this.pool.query(
+      `select w.user_id, w.handle, u.phone, u.country_code, u.default_currency
+       from user_onchain_wallets w join users u on u.id = w.user_id
+       where w.privy_user_id=$1 or w.wallet_address=$2 limit 1`,
+      [verified.privyUserId, verified.walletAddress],
+    )).rows[0];
+
+    const identityKey = existingBinding?.phone || verified.phone || `privy:${verified.privyUserId}`;
+    const countryCode = existingBinding?.country_code || 'US';
+    const defaultCurrency = existingBinding?.default_currency || 'USD';
+
+    const session = await this.authService.issueSessionForExternalIdentity(identityKey, countryCode, defaultCurrency);
+
+    let handle = normalizeHandle(body.handle) ?? existingBinding?.handle ?? null;
+    if (!handle) {
+      const base = deriveHandleCandidate(verified.email, verified.phone, verified.walletAddress);
+      const taken = (await this.pool.query('select user_id from user_onchain_wallets where handle=$1', [base])).rows[0];
+      handle = taken && taken.user_id !== session.userId ? `${base.slice(0, 18)}_${verified.walletAddress.slice(-4)}` : base;
+    }
+
+    const row = (await this.pool.query('select user_id from user_onchain_wallets where user_id=$1', [session.userId])).rows[0];
+    if (row) {
+      await this.pool.query(
+        `update user_onchain_wallets
+         set wallet_address=$2, chain=$3, provider='privy', privy_user_id=$4,
+             email=coalesce($5, email), handle=coalesce($6, handle), updated_at=now()
+         where user_id=$1`,
+        [session.userId, verified.walletAddress, cfg.chain, verified.privyUserId, verified.email, handle],
+      );
+    } else {
+      await this.pool.query(
+        `insert into user_onchain_wallets (user_id, handle, chain, wallet_address, provider, privy_user_id, email)
+         values ($1,$2,$3,$4,'privy',$5,$6)`,
+        [session.userId, handle, cfg.chain, verified.walletAddress, verified.privyUserId, verified.email],
+      );
+    }
+
+    const bal = await this.readUsdcBalance(verified.walletAddress);
+    return {
+      ...session,
+      email: verified.email,
+      phone: verified.phone,
+      handle: handle ? `@${handle}` : null,
+      walletAddress: verified.walletAddress,
+      chain: cfg.chain,
+      balanceMinor: bal.balanceMinor,
+    };
   }
 
   async readUsdcBalance(walletAddress: string): Promise<{ baseUnits: string; balanceMinor: number; rpcAvailable: boolean }> {
@@ -312,19 +408,21 @@ export class OnchainService {
   async getWallet(u: AuthUser) {
     const cfg = getOnchainConfig();
     const row = (await this.pool.query(
-      'select user_id, handle, chain, wallet_address, provider, created_at, updated_at from user_onchain_wallets where user_id=$1',
+      'select user_id, handle, email, chain, wallet_address, provider, created_at, updated_at from user_onchain_wallets where user_id=$1',
       [u.id],
     )).rows[0];
     if (!row) {
-      return { bound: false, config: cfg, wallet: null };
+      return { bound: false, config: cfg, rates: DISPLAY_USD_RATES, wallet: null };
     }
     const bal = await this.readUsdcBalance(row.wallet_address);
     return {
       bound: true,
       config: cfg,
+      rates: DISPLAY_USD_RATES,
       wallet: {
         walletAddress: row.wallet_address,
         handle: row.handle ? `@${row.handle}` : null,
+        email: row.email ?? null,
         chain: row.chain,
         provider: row.provider,
         currency: 'USD',
@@ -388,7 +486,6 @@ export class OnchainService {
     return this.getWallet(u);
   }
 
-  /** Cryptographically verifies a Privy access token and binds the user's real embedded Base wallet. */
   async syncPrivyWallet(u: AuthUser, body: PrivySyncDto) {
     const verified = await this.privy.verifyAndGetEmbeddedWallet(body.privyAccessToken.trim());
     const result = await this.bindWallet(u, {
@@ -396,10 +493,32 @@ export class OnchainService {
       handle: body.handle,
       provider: 'privy',
     });
+    await this.pool.query(
+      `update user_onchain_wallets
+       set privy_user_id=$2, email=coalesce($3, email), updated_at=now()
+       where user_id=$1`,
+      [u.id, verified.privyUserId, verified.email],
+    );
     return {
       ...result,
       privyUserId: verified.privyUserId,
     };
+  }
+
+  async listContacts(u: AuthUser) {
+    const rows = (await this.pool.query(
+      `select w.handle, w.email, w.wallet_address, u.phone
+       from user_onchain_wallets w join users u on u.id = w.user_id
+       where w.user_id <> $1
+       order by w.updated_at desc limit 10`,
+      [u.id],
+    )).rows;
+    return rows.map((r) => ({
+      handle: r.handle ? `@${r.handle}` : null,
+      label: r.handle ? `@${r.handle}` : r.email ? maskEmail(r.email) : maskPhone(r.phone) || `${r.wallet_address.slice(0, 6)}...`,
+      identifier: r.handle ? `@${r.handle}` : r.email || r.wallet_address,
+      walletAddress: r.wallet_address,
+    }));
   }
 
   async resolveRecipient(u: AuthUser, rawQuery: string) {
@@ -407,10 +526,11 @@ export class OnchainService {
     if (!q) throw new BadRequestException('Recipient query is required');
     const cfg = getOnchainConfig();
 
+    // 1. Direct 0x EVM address
     if (EVM_ADDRESS_RE.test(q)) {
       const addr = q.toLowerCase();
       const row = (await this.pool.query(
-        `select w.user_id, w.handle, w.wallet_address, w.chain, u.phone
+        `select w.user_id, w.handle, w.email, w.wallet_address, w.chain, u.phone
          from user_onchain_wallets w join users u on u.id = w.user_id
          where w.wallet_address=$1`,
         [addr],
@@ -420,15 +540,38 @@ export class OnchainService {
         isExternal: !row,
         walletAddress: addr,
         handle: row?.handle ? `@${row.handle}` : null,
-        phoneMasked: row?.phone ? maskPhone(row.phone) : null,
+        emailMasked: row?.email ? maskEmail(row.email) : null,
+        phoneMasked: row?.phone ? maskPhone(row.phone) || null : null,
         chain: row?.chain ?? cfg.chain,
       };
     }
 
+    // 2. Email lookup
+    if (EMAIL_RE.test(q)) {
+      const email = q.toLowerCase();
+      const row = (await this.pool.query(
+        `select w.user_id, w.handle, w.email, w.wallet_address, w.chain, u.phone
+         from user_onchain_wallets w join users u on u.id = w.user_id
+         where w.email=$1`,
+        [email],
+      )).rows[0];
+      if (!row) throw new NotFoundException(`No Fawran account found for ${email}`);
+      return {
+        found: true,
+        isExternal: false,
+        walletAddress: row.wallet_address,
+        handle: row.handle ? `@${row.handle}` : null,
+        emailMasked: maskEmail(row.email),
+        phoneMasked: row.phone ? maskPhone(row.phone) || null : null,
+        chain: row.chain,
+      };
+    }
+
+    // 3. @handle lookup
     if (q.startsWith('@') || /^[a-zA-Z][a-zA-Z0-9_]{2,23}$/.test(q)) {
       const handle = normalizeHandle(q);
       const row = (await this.pool.query(
-        `select w.user_id, w.handle, w.wallet_address, w.chain, u.phone
+        `select w.user_id, w.handle, w.email, w.wallet_address, w.chain, u.phone
          from user_onchain_wallets w join users u on u.id = w.user_id
          where w.handle=$1`,
         [handle],
@@ -439,11 +582,13 @@ export class OnchainService {
         isExternal: false,
         walletAddress: row.wallet_address,
         handle: `@${row.handle}`,
-        phoneMasked: maskPhone(row.phone),
+        emailMasked: row.email ? maskEmail(row.email) : null,
+        phoneMasked: row.phone ? maskPhone(row.phone) || null : null,
         chain: row.chain,
       };
     }
 
+    // 4. Mobile phone lookup across supported markets
     const marketsToTry = [u.countryCode ?? 'EG', 'EG', 'AE', 'SA', 'GB', 'US'];
     const normalizedCandidates = new Set<string>();
     for (const m of marketsToTry) {
@@ -454,34 +599,34 @@ export class OnchainService {
       }
     }
     if (!normalizedCandidates.size) {
-      throw new BadRequestException('Enter a valid mobile number, @handle, or 0x wallet address');
+      throw new BadRequestException('Enter a valid email, @handle, mobile number, or 0x address');
     }
 
     for (const phone of normalizedCandidates) {
       const row = (await this.pool.query(
-        `select u.id as user_id, u.phone, w.handle, w.wallet_address, w.chain
+        `select u.id as user_id, u.phone, w.handle, w.email, w.wallet_address, w.chain
          from users u left join user_onchain_wallets w on w.user_id = u.id
          where u.phone=$1`,
         [phone],
       )).rows[0];
       if (row) {
         if (!row.wallet_address) {
-          throw new NotFoundException('Recipient exists on Fawran but has not activated their non-custodial USD wallet yet');
+          throw new NotFoundException('Recipient exists on Fawran but has not activated their unified USD wallet yet');
         }
         return {
           found: true,
           isExternal: false,
           walletAddress: row.wallet_address,
           handle: row.handle ? `@${row.handle}` : null,
-          phoneMasked: maskPhone(row.phone),
+          emailMasked: row.email ? maskEmail(row.email) : null,
+          phoneMasked: maskPhone(row.phone) || null,
           chain: row.chain,
         };
       }
     }
-    throw new NotFoundException('No Fawran recipient found for this phone number');
+    throw new NotFoundException('No Fawran recipient found for that email, @handle, or phone');
   }
 
-  /** Builds unsigned ERC-20 Circle USDC transfer calldata for client-side non-custodial signing. */
   async prepareTransfer(u: AuthUser, body: PrepareUsdcTransferDto) {
     const cfg = getOnchainConfig();
     const target = await this.resolveRecipient(u, body.recipient);
@@ -490,9 +635,9 @@ export class OnchainService {
       [u.id],
     )).rows[0];
     if (mine && String(mine.wallet_address).toLowerCase() === target.walletAddress.toLowerCase()) {
-      throw new BadRequestException('Cannot send USDC to your own wallet address');
+      throw new BadRequestException('Cannot send money to your own Fawran account');
     }
-    const baseUnits = BigInt(body.amountMinor) * 10_000n; // 2-decimal cents -> 6-decimal USDC
+    const baseUnits = BigInt(body.amountMinor) * 10_000n;
     const data = encodeErc20Transfer(target.walletAddress, baseUnits);
     return {
       chain: cfg.chain,
@@ -504,6 +649,7 @@ export class OnchainService {
       value: '0x0',
       recipientAddress: target.walletAddress,
       recipientHandle: target.handle,
+      recipientEmailMasked: target.emailMasked ?? null,
       recipientPhoneMasked: target.phoneMasked,
       amountMinor: body.amountMinor,
       amountBaseUnits: baseUnits.toString(),
@@ -520,7 +666,7 @@ export class OnchainService {
       [u.id],
     )).rows[0];
     if (!mine) {
-      throw new BadRequestException('Bind your non-custodial wallet before recording on-chain transfers');
+      throw new BadRequestException('Activate your Fawran wallet before recording transfers');
     }
 
     const existing = (await this.pool.query(
@@ -531,7 +677,7 @@ export class OnchainService {
       return {
         recorded: true,
         replayed: true,
-        transfer: this.formatTransfer(existing, mine.wallet_address, cfg),
+        transfer: await this.formatTransferWithCounterparty(existing, mine.wallet_address, cfg),
       };
     }
 
@@ -559,7 +705,7 @@ export class OnchainService {
     const toAddr = unpadTopicAddress(String(usdcLog.topics[2]));
     const myAddr = String(mine.wallet_address).toLowerCase();
     if (fromAddr !== myAddr && toAddr !== myAddr) {
-      throw new BadRequestException('This transaction does not belong to your bound wallet address');
+      throw new BadRequestException('This transaction does not belong to your wallet');
     }
 
     const baseUnits = BigInt(String(usdcLog.data || '0x0'));
@@ -589,7 +735,7 @@ export class OnchainService {
     return {
       recorded: true,
       replayed: false,
-      transfer: this.formatTransfer(saved, myAddr, cfg),
+      transfer: await this.formatTransferWithCounterparty(saved, myAddr, cfg),
     };
   }
 
@@ -602,16 +748,48 @@ export class OnchainService {
     if (!mine) return [];
     const myAddr = String(mine.wallet_address).toLowerCase();
     const rows = (await this.pool.query(
-      `select * from onchain_transfers
-       where from_address=$1 or to_address=$1
-       order by created_at desc limit 50`,
+      `select t.*,
+              wf.handle as from_handle, wf.email as from_email,
+              wt.handle as to_handle, wt.email as to_email
+       from onchain_transfers t
+       left join user_onchain_wallets wf on wf.wallet_address = t.from_address
+       left join user_onchain_wallets wt on wt.wallet_address = t.to_address
+       where t.from_address=$1 or t.to_address=$1
+       order by t.created_at desc limit 50`,
       [myAddr],
     )).rows;
     return rows.map((row) => this.formatTransfer(row, myAddr, cfg));
   }
 
+  private async formatTransferWithCounterparty(row: any, myAddr: string, cfg: OnchainNetworkConfig) {
+    const outgoing = String(row.from_address).toLowerCase() === myAddr.toLowerCase();
+    const cpAddr = outgoing ? row.to_address : row.from_address;
+    const cp = (await this.pool.query(
+      'select handle, email from user_onchain_wallets where wallet_address=$1',
+      [cpAddr],
+    )).rows[0];
+    return this.formatTransfer(
+      {
+        ...row,
+        ...(outgoing
+          ? { to_handle: cp?.handle ?? null, to_email: cp?.email ?? null }
+          : { from_handle: cp?.handle ?? null, from_email: cp?.email ?? null }),
+      },
+      myAddr,
+      cfg,
+    );
+  }
+
   private formatTransfer(row: any, myAddr: string, cfg: OnchainNetworkConfig) {
     const outgoing = String(row.from_address).toLowerCase() === myAddr.toLowerCase();
+    const cpHandle = outgoing ? row.to_handle : row.from_handle;
+    const cpEmail = outgoing ? row.to_email : row.from_email;
+    const cpAddr = String(outgoing ? row.to_address : row.from_address);
+    const counterpartyLabel = cpHandle
+      ? `@${cpHandle}`
+      : cpEmail
+        ? maskEmail(cpEmail)
+        : `${cpAddr.slice(0, 6)}...${cpAddr.slice(-4)}`;
     return {
       id: row.id,
       txHash: row.tx_hash,
@@ -620,6 +798,7 @@ export class OnchainService {
       direction: outgoing ? 'outgoing' : 'incoming',
       fromAddress: row.from_address,
       toAddress: row.to_address,
+      counterpartyLabel,
       amountMinor: Number(row.amount_minor),
       amountBaseUnits: String(row.amount_base_units),
       currency: row.currency,
@@ -636,9 +815,19 @@ export class OnchainService {
 export class OnchainController {
   constructor(private readonly onchain: OnchainService) {}
 
+  @Post('auth/privy')
+  privyLogin(@Body() body: PrivySyncDto) {
+    return this.onchain.loginWithPrivy(body);
+  }
+
   @Get('onchain/config')
   config() {
     return this.onchain.config();
+  }
+
+  @Get('onchain/rates')
+  rates() {
+    return this.onchain.rates();
   }
 
   @UseGuards(AuthGuard)
@@ -657,6 +846,12 @@ export class OnchainController {
   @Post('onchain/privy/sync')
   privySync(@CurrentUser() u: AuthUser, @Body() body: PrivySyncDto) {
     return this.onchain.syncPrivyWallet(u, body);
+  }
+
+  @UseGuards(AuthGuard)
+  @Get('directory/contacts')
+  contacts(@CurrentUser() u: AuthUser) {
+    return this.onchain.listContacts(u);
   }
 
   @UseGuards(AuthGuard)

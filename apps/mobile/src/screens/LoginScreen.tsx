@@ -11,11 +11,16 @@ interface LoginScreenProps {
   lang: Lang;
   w: Copy;
   rtl: boolean;
+  authMode: 'email' | 'phone';
+  privyAvailable: boolean;
+  email: string;
   countryCode: MarketCode;
   phone: string;
   otp: string;
   otpSent: boolean;
   busy: boolean;
+  onSetAuthMode: (mode: 'email' | 'phone') => void;
+  onChangeEmail: (v: string) => void;
   onSetLang: (lang: Lang) => void;
   onSelectMarket: (code: MarketCode) => void;
   onChangePhone: (v: string) => void;
@@ -26,7 +31,7 @@ interface LoginScreenProps {
 }
 
 export function LoginScreen(props: LoginScreenProps) {
-  const { w, rtl, countryCode, phone, otp, otpSent, busy } = props;
+  const { w, rtl, authMode, privyAvailable, email, countryCode, phone, otp, otpSent, busy } = props;
   const [cooldown, setCooldown] = useState(0);
   const [marketPicker, setMarketPicker] = useState(false);
 
@@ -76,22 +81,37 @@ export function LoginScreen(props: LoginScreenProps) {
         {/* Bottom Glass Input + Dual Signature Pill Buttons */}
         <View style={styles.bottomStack}>
           {!otpSent ? (
-            <GlassSurface variant="card" radius={27} style={styles.phoneBar}>
-              <Pressable onPress={() => setMarketPicker(true)} style={styles.countryBtn}>
-                <Text style={styles.countryCode}>{countryCode}</Text>
-                <IconChevronDown size={12} color="rgba(255,255,255,0.65)" />
-              </Pressable>
-              <View style={styles.vDivider} />
-              <TextInput
-                value={phone}
-                onChangeText={props.onChangePhone}
-                placeholder={placeholder}
-                placeholderTextColor="rgba(255,255,255,0.34)"
-                keyboardType="phone-pad"
-                autoCapitalize="none"
-                style={styles.phoneInput}
-              />
-            </GlassSurface>
+            authMode === 'email' && privyAvailable ? (
+              <GlassSurface variant="card" radius={27} style={styles.phoneBar}>
+                <TextInput
+                  value={email}
+                  onChangeText={props.onChangeEmail}
+                  placeholder={rtl ? 'البريد الإلكتروني (you@example.com)' : 'Enter your email (you@example.com)'}
+                  placeholderTextColor="rgba(255,255,255,0.38)"
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.phoneInput}
+                />
+              </GlassSurface>
+            ) : (
+              <GlassSurface variant="card" radius={27} style={styles.phoneBar}>
+                <Pressable onPress={() => setMarketPicker(true)} style={styles.countryBtn}>
+                  <Text style={styles.countryCode}>{countryCode}</Text>
+                  <IconChevronDown size={12} color="rgba(255,255,255,0.65)" />
+                </Pressable>
+                <View style={styles.vDivider} />
+                <TextInput
+                  value={phone}
+                  onChangeText={props.onChangePhone}
+                  placeholder={placeholder}
+                  placeholderTextColor="rgba(255,255,255,0.34)"
+                  keyboardType="phone-pad"
+                  autoCapitalize="none"
+                  style={styles.phoneInput}
+                />
+              </GlassSurface>
+            )
           ) : (
             <GlassSurface variant="card" radius={27} style={styles.otpBar}>
               <TextInput
@@ -117,27 +137,50 @@ export function LoginScreen(props: LoginScreenProps) {
             {busy ? (
               <ActivityIndicator color={COLORS.bg} />
             ) : (
-              <Text style={styles.primaryPillText}>{otpSent ? w.verify : w.sendCode}</Text>
+              <Text style={styles.primaryPillText}>
+                {otpSent
+                  ? w.verify
+                  : authMode === 'email' && privyAvailable
+                    ? rtl ? 'المتابعة بالبريد الإلكتروني' : 'Continue with Email'
+                    : w.sendCode}
+              </Text>
             )}
           </Pressable>
 
-          {/* Secondary Crimson-to-Indigo Translucent Glass Pill (matches "Continue with Apple") */}
+          {/* Secondary Crimson-to-Indigo Translucent Glass Pill */}
           {!otpSent ? (
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy}
-              onPress={() => {
-                props.onSelectMarket('EG');
-                props.onChangePhone('01011112222');
-              }}
-              style={({ pressed }) => [pressed && { opacity: 0.82 }]}
-            >
-              <GlassSurface variant="appleBtn" radius={27} style={styles.secondaryPill}>
-                <Text style={styles.secondaryPillText}>
-                  {rtl ? 'تعبئة حساب التجربة السريع' : 'Quick Fill Demo Account'}
-                </Text>
-              </GlassSurface>
-            </Pressable>
+            privyAvailable ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={busy}
+                onPress={() => props.onSetAuthMode(authMode === 'email' ? 'phone' : 'email')}
+                style={({ pressed }) => [pressed && { opacity: 0.82 }]}
+              >
+                <GlassSurface variant="appleBtn" radius={27} style={styles.secondaryPill}>
+                  <Text style={styles.secondaryPillText}>
+                    {authMode === 'email'
+                      ? rtl ? 'أو استخدم رقم الموبايل' : 'Use Phone Number Instead'
+                      : rtl ? 'الدخول بالبريد الإلكتروني (محفظة عالمية)' : 'Continue with Email (Global USD)'}
+                  </Text>
+                </GlassSurface>
+              </Pressable>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                disabled={busy}
+                onPress={() => {
+                  props.onSelectMarket('EG');
+                  props.onChangePhone('01011112222');
+                }}
+                style={({ pressed }) => [pressed && { opacity: 0.82 }]}
+              >
+                <GlassSurface variant="appleBtn" radius={27} style={styles.secondaryPill}>
+                  <Text style={styles.secondaryPillText}>
+                    {rtl ? 'تعبئة حساب التجربة السريع' : 'Quick Fill Demo Account'}
+                  </Text>
+                </GlassSurface>
+              </Pressable>
+            )
           ) : (
             <Pressable
               accessibilityRole="button"

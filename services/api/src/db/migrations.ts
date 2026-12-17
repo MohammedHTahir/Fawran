@@ -733,6 +733,14 @@ create index onchain_transfers_from_idx on onchain_transfers(from_user_id, creat
 create index onchain_transfers_to_idx on onchain_transfers(to_user_id, created_at desc);
 `,
   },
+  {
+    version: 18,
+    name: 'privy_unified_identities',
+    sql: `
+alter table user_onchain_wallets add column privy_user_id text unique;
+alter table user_onchain_wallets add column email text unique;
+`,
+  },
 ] as const;
 
 /** Run as an explicit deployment step, never during API startup. */

@@ -238,31 +238,77 @@ export function RewardsScreen(props: {
 /* ─────────────────────────── Account / Settings Screen ─────────────────────────── */
 export function AccountScreen(props: {
   lang: Lang; w: Copy; rtl: boolean;
-  phone: string; currency: string; sessions: AuthSession[]; busy: boolean;
+  phone: string; email?: string | null; handle?: string | null; walletAddress?: string | null;
+  currency: string; sessions: AuthSession[]; busy: boolean;
   onSetLang: (l: Lang) => void;
   onOpenBusiness: () => void;
-  onOpenGlobalWallet: () => void;
+  onUpdateHandle?: (handle: string) => Promise<void>;
   onRevokeSession: (id: string) => void;
   onLogout: () => void;
   onLogoutAll: () => void;
+  onToast?: (text: string) => void;
 }) {
-  const { w, rtl, phone, currency, sessions, busy } = props;
+  const { w, rtl, phone, email, handle, walletAddress, currency, sessions, busy } = props;
+  const [editingHandle, setEditingHandle] = React.useState(false);
+  const [handleDraft, setHandleDraft] = React.useState(handle?.replace(/^@/, '') ?? '');
+  const displayIdentity = handle || email || phone || w.app;
 
   return (
     <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
       <Text style={[styles.screenTitle, { textAlign: rtl ? 'right' : 'left' }]}>{w.account}</Text>
 
       {/* Profile Header Card */}
-      <View style={[styles.glassCard, { flexDirection: rtl ? 'row-reverse' : 'row', alignItems: 'center', gap: 14 }]}>
-        <View style={styles.profileAvatar}>
-          <Text style={styles.profileAvatarText}>{(phone.slice(-2) || 'F').toUpperCase()}</Text>
+      <View style={styles.glassCard}>
+        <View style={{ flexDirection: rtl ? 'row-reverse' : 'row', alignItems: 'center', gap: 14 }}>
+          <View style={styles.profileAvatar}>
+            <Text style={styles.profileAvatarText}>{(displayIdentity.replace(/^@/, '').slice(0, 2) || 'F').toUpperCase()}</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.cardHeading, { textAlign: rtl ? 'right' : 'left' }]}>{displayIdentity}</Text>
+            <Text style={[styles.mutedSmall, { textAlign: rtl ? 'right' : 'left', marginTop: 3 }]} numberOfLines={1}>
+              {email || phone || currency} · {currency}
+            </Text>
+          </View>
+          {props.onUpdateHandle && (
+            <Pressable
+              onPress={() => { setHandleDraft(handle?.replace(/^@/, '') ?? ''); setEditingHandle((v) => !v); }}
+              style={styles.pill}
+            >
+              <Text style={styles.pillText}>{rtl ? 'تعديل @' : 'Edit @'}</Text>
+            </Pressable>
+          )}
         </View>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.cardHeading, { textAlign: rtl ? 'right' : 'left' }]}>{phone || w.app}</Text>
-          <Text style={[styles.mutedSmall, { textAlign: rtl ? 'right' : 'left', marginTop: 3 }]}>
-            {currency} · {w.appVersion}
-          </Text>
-        </View>
+        {editingHandle && props.onUpdateHandle && (
+          <View style={{ marginTop: 12, gap: 8 }}>
+            <TextInput
+              value={handleDraft}
+              onChangeText={setHandleDraft}
+              placeholder="e.g. ahmed_cairo"
+              placeholderTextColor={COLORS.textSubtle}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={styles.searchInput}
+            />
+            <Pressable
+              disabled={busy || !handleDraft.trim()}
+              onPress={() => void props.onUpdateHandle!(handleDraft.trim()).then(() => setEditingHandle(false))}
+              style={[styles.pill, styles.pillActive, { alignItems: 'center', paddingVertical: 11 }]}
+            >
+              <Text style={[styles.pillText, styles.pillTextActive]}>{rtl ? 'حفظ الاسم' : 'Save @handle'}</Text>
+            </Pressable>
+          </View>
+        )}
+        {walletAddress && (
+          <Pressable
+            onPress={() => void Clipboard.setStringAsync(walletAddress).then(() => props.onToast?.(rtl ? 'تم نسخ العنوان' : 'Wallet address copied'))}
+            style={{ marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: COLORS.border, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}
+          >
+            <Text style={styles.mutedSmall}>{rtl ? 'المحفظة الشخصية' : 'Self-custody wallet'}</Text>
+            <Text style={[styles.mutedSmall, { color: COLORS.positive }]}>
+              {walletAddress.slice(0, 8)}...{walletAddress.slice(-6)} · Copy
+            </Text>
+          </Pressable>
+        )}
       </View>
 
       {/* Business Hub Entry */}
@@ -277,25 +323,6 @@ export function AccountScreen(props: {
           <Text style={[styles.txTitle, { textAlign: rtl ? 'right' : 'left' }]}>{w.business}</Text>
           <Text style={[styles.mutedSmall, { textAlign: rtl ? 'right' : 'left', marginTop: 2 }]}>
             {rtl ? 'إدارة المتجر، الروابط التجارية والتحليلات' : 'Merchant accounts, KYB, stores & analytics'}
-          </Text>
-        </View>
-        <Text style={styles.chevron}>›</Text>
-      </Pressable>
-
-      {/* Global Non-Custodial USD (Base USDC) Entry */}
-      <Pressable
-        onPress={props.onOpenGlobalWallet}
-        style={[styles.glassCard, { flexDirection: rtl ? 'row-reverse' : 'row', alignItems: 'center', gap: 14, borderColor: 'rgba(52,211,153,0.34)' }]}
-      >
-        <View style={[styles.txIcon, { backgroundColor: 'rgba(52,211,153,0.18)' }]}>
-          <IconSparkle size={18} color={COLORS.positive} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.txTitle, { textAlign: rtl ? 'right' : 'left' }]}>
-            {rtl ? 'محفظة الدولار العالمية (Base USDC)' : 'Global USD Wallet (Base USDC)'}
-          </Text>
-          <Text style={[styles.mutedSmall, { textAlign: rtl ? 'right' : 'left', marginTop: 2 }]}>
-            {rtl ? 'محفظة غير احتجازية، اسم @handle وتحويلات عالمية' : 'Non-custodial USDC, @handle & global checkout'}
           </Text>
         </View>
         <Text style={styles.chevron}>›</Text>

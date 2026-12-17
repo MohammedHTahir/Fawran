@@ -1,10 +1,15 @@
-import React, { createContext, useCallback, useContext, useMemo } from 'react';
-import { PrivyProvider, usePrivy, useSendTransaction, useWallets } from '@privy-io/react-auth';
+import React, { createContext, useCallback, useContext, useMemo, useRef } from 'react';
+import {
+  PrivyProvider,
+  useCreateWallet,
+  useLoginWithEmail,
+  usePrivy,
+  useSendTransaction,
+  useWallets,
+} from '@privy-io/react-auth';
 import type { FawranPrivyContextValue, SendPreparedTxInput } from './PrivyBridge';
 
 const PRIVY_APP_ID = (process.env.EXPO_PUBLIC_PRIVY_APP_ID ?? '').trim();
-// Only pass an explicit Web Client ID on browser builds (never a Mobile/Native Client ID,
-// which forces nativeAppID checks and sets allowed_domains to ["disallowed"]).
 const PRIVY_WEB_CLIENT_ID = (process.env.EXPO_PUBLIC_PRIVY_WEB_CLIENT_ID ?? '').trim() || undefined;
 
 const BASE_SEPOLIA_CHAIN = {
@@ -27,8 +32,11 @@ const fallbackValue: FawranPrivyContextValue = {
   ready: true,
   authenticated: false,
   embeddedAddress: null,
-  loginAndSync: async () => {
-    throw new Error('Set EXPO_PUBLIC_PRIVY_APP_ID in apps/mobile/.env.local to enable Privy embedded wallets.');
+  sendEmailCode: async () => {
+    throw new Error('Privy App ID is not configured.');
+  },
+  verifyEmailCode: async () => {
+    throw new Error('Privy App ID is not configured.');
   },
   getPrivyAccessToken: async () => null,
   sendPreparedUsdcTx: async () => {
@@ -40,16 +48,19 @@ const fallbackValue: FawranPrivyContextValue = {
 const FawranPrivyContext = createContext<FawranPrivyContextValue>(fallbackValue);
 
 function InnerPrivyBridge({ children }: { children: React.ReactNode }) {
-  const { ready, authenticated, login, logout, getAccessToken, user } = usePrivy();
+  const { ready, authenticated, logout, getAccessToken, user } = usePrivy();
   const { wallets } = useWallets();
+  const { sendCode, loginWithCode } = useLoginWithEmail();
+  const { createWallet } = useCreateWallet();
   const { sendTransaction } = useSendTransaction();
 
+  const walletsRef = useRef(wallets);
+  walletsRef.current = wallets;
+  const userRef = useRef(user);
+  userRef.current = user;
+
   const embeddedWallet = useMemo(() => {
-    return (
-      wallets.find((w) => w.walletClientType === 'privy') ??
-      wallets[0] ??
-      null
-    );
+    return wallets.find((w) => w.walletClientType === 'privy') ?? wallets[0] ?? null;
   }, [wallets]);
 
   const embeddedAddress = useMemo(() => {
@@ -58,9 +69,53 @@ function InnerPrivyBridge({ children }: { children: React.ReactNode }) {
     return typeof userWallet === 'string' ? userWallet.toLowerCase() : null;
   }, [embeddedWallet, user]);
 
-  const loginAndSync = useCallback(async () => {
-    login();
-  }, [login]);
+  const sendEmailCode = useCallback(
+    async (email: string) => {
+      await sendCode({ email: email.trim().toLowerCase() });
+    },
+    [sendCode],
+  );
+
+  const verifyEmailCode = useCallback(
+    async (code: string): Promise<{ accessToken: string; walletAddress: string }> => {
+      await loginWithCode({ code: code.trim() });
+
+      // Wait briefly for Privy's embedded wallet to auto-provision (or trigger createWallet if absent)
+      let addr =
+        walletsRef.current.find((w) => w.walletClientType === 'privy')?.address ||
+        (userRef.current as any)?.wallet?.address ||
+        '';
+
+      for (let i = 0; i < 12 && !addr; i++) {
+        await new Promise((r) => setTimeout(r, 350));
+        addr =
+          walletsRef.current.find((w) => w.walletClientType === 'privy')?.address ||
+          walletsRef.current[0]?.address ||
+          (userRef.current as any)?.wallet?.address ||
+          '';
+      }
+
+      if (!addr) {
+        try {
+          const created = await createWallet();
+          addr = created?.address ?? '';
+        } catch {
+          // If Privy already created it concurrently, re-read from refs
+          addr =
+            walletsRef.current.find((w) => w.walletClientType === 'privy')?.address ||
+            (userRef.current as any)?.wallet?.address ||
+            '';
+        }
+      }
+
+      const accessToken = await getAccessToken();
+      if (!accessToken) {
+        throw new Error('Could not retrieve session token after verification. Please try again.');
+      }
+      return { accessToken, walletAddress: String(addr).toLowerCase() };
+    },
+    [loginWithCode, createWallet, getAccessToken],
+  );
 
   const getPrivyAccessToken = useCallback(async () => {
     if (!authenticated) return null;
@@ -70,13 +125,13 @@ function InnerPrivyBridge({ children }: { children: React.ReactNode }) {
   const sendPreparedUsdcTx = useCallback(
     async (tx: SendPreparedTxInput): Promise<string> => {
       if (!authenticated) {
-        throw new Error('Connect your Privy embedded wallet first');
+        throw new Error('Please sign in again to authorize this transfer.');
       }
       if (embeddedWallet && typeof embeddedWallet.switchChain === 'function') {
         try {
           await embeddedWallet.switchChain(tx.chainId);
         } catch {
-          // Proceed even if already on target chain
+          // Already on target chain
         }
       }
       const res = await sendTransaction(
@@ -87,7 +142,7 @@ function InnerPrivyBridge({ children }: { children: React.ReactNode }) {
         },
         {
           uiOptions: {
-            showWalletUIs: true,
+            showWalletUIs: false,
           },
         },
       );
@@ -106,12 +161,13 @@ function InnerPrivyBridge({ children }: { children: React.ReactNode }) {
       ready,
       authenticated,
       embeddedAddress,
-      loginAndSync,
+      sendEmailCode,
+      verifyEmailCode,
       getPrivyAccessToken,
       sendPreparedUsdcTx,
       logoutPrivy,
     }),
-    [ready, authenticated, embeddedAddress, loginAndSync, getPrivyAccessToken, sendPreparedUsdcTx, logoutPrivy],
+    [ready, authenticated, embeddedAddress, sendEmailCode, verifyEmailCode, getPrivyAccessToken, sendPreparedUsdcTx, logoutPrivy],
   );
 
   return <FawranPrivyContext.Provider value={value}>{children}</FawranPrivyContext.Provider>;

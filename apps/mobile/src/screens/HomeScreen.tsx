@@ -15,6 +15,11 @@ interface HomeScreenProps {
   w: Copy;
   rtl: boolean;
   phone: string;
+  handle?: string | null;
+  unifiedUsd?: boolean;
+  displayCurrency?: string;
+  usdRates?: Record<string, number>;
+  contacts?: Array<{ handle: string | null; label: string; identifier: string; walletAddress: string }>;
   balance: number;
   balanceVisible: boolean;
   currency: string;
@@ -77,9 +82,9 @@ export function HomeScreen(props: HomeScreenProps) {
           <Pressable accessibilityRole="button" onPress={props.onOpenBusiness}>
             <GlassSurface variant="pill" radius={21} style={styles.personalPill}>
               <View style={styles.avatarRing}>
-                <Text style={styles.avatarRingText}>{(props.phone.slice(-2) || 'F').toUpperCase()}</Text>
+                <Text style={styles.avatarRingText}>{((props.handle?.replace(/^@/, '') || props.phone).slice(0, 2) || 'F').toUpperCase()}</Text>
               </View>
-              <Text style={styles.personalText}>{w.personal}</Text>
+              <Text style={styles.personalText} numberOfLines={1}>{props.handle || w.personal}</Text>
               <View style={styles.tinyDot} />
             </GlassSurface>
           </Pressable>
@@ -119,6 +124,13 @@ export function HomeScreen(props: HomeScreenProps) {
               <IconEye size={17} color="rgba(255,255,255,0.48)" strokeWidth={1.5} off={!balanceVisible} />
             </Pressable>
           </View>
+          {props.unifiedUsd && balanceVisible && props.displayCurrency && props.displayCurrency !== 'USD' && props.usdRates?.[props.displayCurrency] ? (
+            <Pressable onPress={() => setCurrencyModal(true)} style={{ marginTop: 6, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' }}>
+              <Text style={{ color: 'rgba(255,255,255,0.68)', fontSize: 12.5, fontWeight: '500' }}>
+                ≈ {money(Math.round(balance * props.usdRates[props.displayCurrency]))} {props.displayCurrency}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
 
         {/* Tight 2x2 Faded-Rim Glass Action Grid (exact shade & lighting of center mockup) */}
@@ -150,16 +162,16 @@ export function HomeScreen(props: HomeScreenProps) {
           <View style={styles.gridRow}>
             <Pressable
               accessibilityRole="button"
-              onPress={currency === 'EGP' ? props.onOpenTopup : props.onOpenLink}
+              onPress={props.unifiedUsd || currency === 'EGP' ? props.onOpenTopup : props.onOpenLink}
               style={({ pressed }) => [{ flex: 1 }, pressed && { opacity: 0.78 }]}
             >
               <GlassSurface variant="tileBL" radius={22} style={styles.tile}>
-                {currency === 'EGP' ? (
+                {props.unifiedUsd || currency === 'EGP' ? (
                   <IconSwap size={19} color="rgba(255,255,255,0.86)" strokeWidth={1.45} />
                 ) : (
                   <IconLink size={19} color="rgba(255,255,255,0.86)" strokeWidth={1.45} />
                 )}
-                <Text style={styles.tileLabel}>{currency === 'EGP' ? w.add : w.link}</Text>
+                <Text style={styles.tileLabel}>{props.unifiedUsd || currency === 'EGP' ? w.add : w.link}</Text>
               </GlassSurface>
             </Pressable>
 
@@ -194,17 +206,26 @@ export function HomeScreen(props: HomeScreenProps) {
               <Text style={styles.quickCaption} numberOfLines={1}>{rtl ? 'رمزي' : 'My QR'}</Text>
             </Pressable>
 
-            {quickPeople.map((p, idx) => {
-              const short = p.replace(/^\+20/, '0');
-              return (
-                <Pressable key={p} accessibilityRole="button" onPress={() => props.onOpenSend(short)} style={styles.quickItem}>
-                  <View style={[styles.quickAvatar, { backgroundColor: AVATAR_TONES[idx % AVATAR_TONES.length] }]}>
-                    <Text style={styles.quickInitials}>{short.slice(-2)}</Text>
-                  </View>
-                  <Text style={styles.quickCaption} numberOfLines={1}>••{short.slice(-4)}</Text>
-                </Pressable>
-              );
-            })}
+            {props.unifiedUsd && props.contacts && props.contacts.length > 0
+              ? props.contacts.map((c, idx) => (
+                  <Pressable key={c.walletAddress} accessibilityRole="button" onPress={() => props.onOpenSend(c.identifier)} style={styles.quickItem}>
+                    <View style={[styles.quickAvatar, { backgroundColor: AVATAR_TONES[idx % AVATAR_TONES.length] }]}>
+                      <Text style={styles.quickInitials}>{(c.label.replace(/^@/, '').slice(0, 2) || 'F').toUpperCase()}</Text>
+                    </View>
+                    <Text style={styles.quickCaption} numberOfLines={1}>{c.label}</Text>
+                  </Pressable>
+                ))
+              : quickPeople.map((p, idx) => {
+                  const short = p.replace(/^\+20/, '0');
+                  return (
+                    <Pressable key={p} accessibilityRole="button" onPress={() => props.onOpenSend(short)} style={styles.quickItem}>
+                      <View style={[styles.quickAvatar, { backgroundColor: AVATAR_TONES[idx % AVATAR_TONES.length] }]}>
+                        <Text style={styles.quickInitials}>{short.slice(-2)}</Text>
+                      </View>
+                      <Text style={styles.quickCaption} numberOfLines={1}>••{short.slice(-4)}</Text>
+                    </Pressable>
+                  );
+                })}
           </ScrollView>
         </View>
 

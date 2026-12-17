@@ -367,6 +367,11 @@ export class AuthService {
     return { success:true };
   }
 
+  async issueSessionForExternalIdentity(identityKey: string, countryCode = 'US', defaultCurrency = 'USD') {
+    const user = await this.findOrCreate(identityKey, countryCode, defaultCurrency);
+    return this.createSession(user.id, user.accountId, user.countryCode, user.defaultCurrency);
+  }
+
   private async findOrCreate(phoneE164: string, countryCode: string, defaultCurrency: string) {
     const c = await this.pool.connect();
     try {

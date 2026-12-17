@@ -3,9 +3,9 @@ import { Linking, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 
 import * as SecureStore from './src/storage';
 import * as Clipboard from 'expo-clipboard';
 import {
-  api, API_URL, ApiError, AuthSession, MarketCode, MerchantAnalytics, MerchantDetails,
+  api, API_URL, ApiError, AuthSession, DirectoryContact, MarketCode, MerchantAnalytics, MerchantDetails,
   MerchantInvitation, MerchantMember, MerchantStore, MerchantSummary, MyMerchantInvitation,
-  OnchainTransfer, OnchainWalletResponse, ReceiveCode, ResolvedRecipient, RewardSummary,
+  OnchainTransfer, OnchainWalletResponse, PreparedUsdcTx, ReceiveCode, ResolvedRecipient, RewardSummary,
   setAccessTokenCache, setOnAuthExpired, Tx, WalletPaymentRequest, WalletSummary,
 } from './src/api';
 import { AuroraBackground } from './src/components/AuroraBackground';
@@ -15,12 +15,12 @@ import { IconChart, IconHome, IconSettings, IconSparkle } from './src/components
 import { AppFeedback, classifyError } from './src/errors';
 import { Lang, makeKey, MARKETS, money, parseMoney, T, validPhone } from './src/i18n';
 import { BusinessScreen } from './src/screens/BusinessScreen';
-import { GlobalWalletScreen, PreparedUsdcTx } from './src/screens/GlobalWalletScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { PaymentLinkScreen, ReceiptScreen, ReceiveRequestScreen, TopupModal, TransactionDetailScreen } from './src/screens/SecondaryScreens';
 import { SendScreen } from './src/screens/SendScreen';
 import { AccountScreen, ActivityScreen, RewardsScreen } from './src/screens/TabsScreens';
+import { useFawranPrivy } from './src/privy/PrivyBridge';
 import { installAudioUnlock, playCoinReceivedSound, playCoinSentSound } from './src/sound';
 import { COLORS } from './src/theme';
 
@@ -35,13 +35,18 @@ const isSamePhone = (a: string, b: string) => {
 };
 
 export default function App() {
+  const privy = useFawranPrivy();
   const [lang, setLang] = useState<Lang>('en');
   const [token, setToken] = useState<string | null>(null);
+  const [authMode, setAuthMode] = useState<'email' | 'phone'>(privy.available ? 'email' : 'phone');
+  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [countryCode, setCountryCode] = useState<MarketCode>('EG');
   const [recipientCountryCode, setRecipientCountryCode] = useState<MarketCode>('EG');
+  const [displayCurrency, setDisplayCurrency] = useState('EGP');
+  const [directoryContacts, setDirectoryContacts] = useState<DirectoryContact[]>([]);
 
   const [balance, setBalance] = useState(0);
   const [balanceVisible, setBalanceVisible] = useState(true);
@@ -55,12 +60,30 @@ export default function App() {
   const [tab, setTab] = useState<'home' | 'activity' | 'rewards' | 'account'>('home');
   const [activityFilter, setActivityFilter] = useState<'all' | 'in' | 'out'>('all');
   const [activitySearch, setActivitySearch] = useState('');
-  const [page, setPage] = useState<'tabs' | 'send' | 'link' | 'request' | 'receipt' | 'transaction' | 'business' | 'global'>('tabs');
+  const [page, setPage] = useState<'tabs' | 'send' | 'link' | 'request' | 'receipt' | 'transaction' | 'business'>('tabs');
   const [selectedTx, setSelectedTx] = useState<Tx | null>(null);
   const [onchainWallet, setOnchainWallet] = useState<OnchainWalletResponse | null>(null);
   const [onchainTransfers, setOnchainTransfers] = useState<OnchainTransfer[]>([]);
   const lastBalanceRef = useRef<{ currency: string; amount: number } | null>(null);
   const lastOnchainBalanceRef = useRef<{ address: string; amount: number } | null>(null);
+
+  const unifiedUsd = Boolean(onchainWallet?.bound && onchainWallet.wallet);
+  const activeBalance = unifiedUsd ? onchainWallet!.wallet!.balanceMinor : balance;
+  const activeCurrency = unifiedUsd ? 'USD' : currency;
+  const unifiedTx: Tx[] = unifiedUsd
+    ? onchainTransfers.map((t) => ({
+        id: t.txHash,
+        kind: t.direction === 'incoming' ? 'transfer_in' : 'transfer_out',
+        amount: t.direction === 'incoming' ? t.amountMinor : -t.amountMinor,
+        currency: 'USD',
+        createdAt: t.createdAt,
+        memo:
+          t.memo ||
+          (t.direction === 'incoming'
+            ? `${lang === 'ar' ? 'من' : 'From'} ${t.counterpartyLabel || t.fromAddress.slice(0, 8)}`
+            : `${lang === 'ar' ? 'إلى' : 'To'} ${t.counterpartyLabel || t.toAddress.slice(0, 8)}`),
+      }))
+    : tx;
 
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -228,7 +251,7 @@ export default function App() {
     if (!token) return;
     setRefreshing(true);
     try {
-      const [a, b, s, ws, rw, ms, requests] = await Promise.all([
+      const [a, b, s, ws, rw, ms, requests, ow, ot, contacts] = await Promise.all([
         api<{ balance: number }>('/wallet?currency=' + encodeURIComponent(currency), token),
         api<Tx[]>('/transactions?currency=' + encodeURIComponent(currency), token),
         api<AuthSession[]>('/auth/sessions', token),
@@ -236,6 +259,9 @@ export default function App() {
         api<RewardSummary>('/rewards', token),
         api<MerchantSummary[]>('/merchants/me', token),
         api<WalletPaymentRequest[]>('/wallet/requests', token),
+        api<OnchainWalletResponse>('/onchain/wallet', token).catch(() => null),
+        api<OnchainTransfer[]>('/onchain/transfers', token).catch(() => []),
+        api<DirectoryContact[]>('/directory/contacts', token).catch(() => []),
       ]);
       setBalance(a.balance);
       lastBalanceRef.current = { currency, amount: a.balance };
@@ -245,6 +271,17 @@ export default function App() {
       setRewards(rw);
       setMerchants(ms);
       setPaymentRequests(requests);
+      if (ow) {
+        setOnchainWallet(ow);
+        if (ow.bound && ow.wallet && ow.wallet.rpcAvailable) {
+          lastOnchainBalanceRef.current = {
+            address: ow.wallet.walletAddress.toLowerCase(),
+            amount: ow.wallet.balanceMinor,
+          };
+        }
+      }
+      if (Array.isArray(ot)) setOnchainTransfers(ot);
+      if (Array.isArray(contacts)) setDirectoryContacts(contacts);
     } catch (e) {
       if ((e as ApiError).status === 401) {
         await SecureStore.deleteItemAsync('fawran.token');
@@ -267,7 +304,7 @@ export default function App() {
   useEffect(() => {
     if (!token) return;
     let cancelled = false;
-    const intervalMs = page === 'global' ? 5_000 : 8_000;
+    const intervalMs = unifiedUsd ? 5_000 : 8_000;
 
     const pollBalances = async () => {
       if (cancelled) return;
@@ -301,8 +338,8 @@ export default function App() {
           lastBalanceRef.current = { currency, amount: a.balance };
         }
 
-        // 2. Poll non-custodial Base USDC balance (when on Global screen or already bound)
-        if (page === 'global' || onchainWallet?.bound) {
+        // 2. Poll unified non-custodial Base USDC balance
+        if (onchainWallet?.bound) {
           const ow = await api<OnchainWalletResponse>('/onchain/wallet', token);
           if (cancelled) return;
           setOnchainWallet(ow);
@@ -394,6 +431,29 @@ export default function App() {
   };
 
   const requestOtp = async () => {
+    if (authMode === 'email' && privy.available) {
+      const cleanedEmail = email.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
+        showFeedback({
+          tone: 'warning',
+          icon: 'alert',
+          title: rtl ? 'البريد الإلكتروني غير صحيح' : 'Invalid Email Address',
+          message: rtl ? 'أدخل بريداً إلكترونياً صحيحاً لاستلام كود الدخول.' : 'Enter a valid email address to receive your sign-in code.',
+        });
+        return;
+      }
+      setBusy(true);
+      try {
+        await privy.sendEmailCode(cleanedEmail);
+        setOtpSent(true);
+        showToast(rtl ? 'تم إرسال كود التأكيد إلى بريدك الإلكتروني' : 'Verification code sent to your email', 'info');
+      } catch (e) {
+        showError(e, { isAuthFlow: true, onRetry: () => void requestOtp() });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (!validPhone(phone, countryCode)) {
       showFeedback({
         tone: 'warning',
@@ -428,13 +488,37 @@ export default function App() {
         icon: 'shield',
         title: rtl ? 'أدخل 6 أرقام' : 'Enter 6-Digit Code',
         message: rtl
-          ? 'كود التأكيد يجب أن يتكون من 6 أرقام (في وضع التجربة: 000000).'
-          : 'Your verification code must be 6 digits (development OTP: 000000).',
+          ? 'كود التأكيد يجب أن يتكون من 6 أرقام.'
+          : 'Your verification code must be 6 digits.',
       });
       return;
     }
     setBusy(true);
     try {
+      if (authMode === 'email' && privy.available) {
+        const { accessToken } = await privy.verifyEmailCode(otp.trim());
+        const r = await api<{
+          token: string; refreshToken: string; countryCode: MarketCode; defaultCurrency: string;
+          email?: string | null; handle?: string | null;
+        }>('/auth/privy', null, 'POST', { privyAccessToken: accessToken });
+        setAccessTokenCache(r.token);
+        setCountryCode(r.countryCode);
+        setRecipientCountryCode(r.countryCode);
+        setCurrency(r.defaultCurrency);
+        const ident = r.email || email.trim().toLowerCase();
+        setPhone(ident);
+        await Promise.all([
+          SecureStore.setItemAsync('fawran.token', r.token),
+          SecureStore.setItemAsync('fawran.refreshToken', r.refreshToken),
+          SecureStore.setItemAsync('fawran.phone', ident),
+          SecureStore.setItemAsync('fawran.countryCode', r.countryCode),
+          SecureStore.setItemAsync('fawran.defaultCurrency', r.defaultCurrency),
+          SecureStore.setItemAsync('fawran.currency', r.defaultCurrency),
+        ]);
+        setToken(r.token);
+        return;
+      }
+
       const r = await api<{ token: string; refreshToken: string; countryCode: MarketCode; defaultCurrency: string }>(
         '/auth/verify', null, 'POST', { phone: phone.trim(), code: otp.trim(), countryCode },
       );
@@ -523,6 +607,39 @@ export default function App() {
   const executeTransfer = async (n: number) => {
     setBusy(true);
     try {
+      if (unifiedUsd) {
+        const prepared = await api<PreparedUsdcTx>('/onchain/transfers/prepare', token, 'POST', {
+          recipient: to.trim(),
+          amountMinor: n,
+        });
+        const txHash = await privy.sendPreparedUsdcTx({
+          to: prepared.to,
+          data: prepared.data,
+          chainId: prepared.chainId,
+        });
+        const displayRecipient = prepared.recipientHandle || to.trim();
+        playCoinSentSound();
+        setReceipt({ amount: n, currency: 'USD', to: displayRecipient, at: new Date().toISOString() });
+        setPage('receipt');
+        const savedNote = note.trim();
+        setAmount('');
+        setTo('');
+        setNote('');
+        transferAttempt.current = null;
+        // Verify on-chain receipt after Base 2s block confirmation and refresh balance/history
+        void (async () => {
+          await new Promise((r) => setTimeout(r, 3200));
+          try {
+            await api('/onchain/transfers/record', token, 'POST', {
+              txHash,
+              ...(savedNote ? { memo: savedNote } : {}),
+            });
+          } catch {}
+          await refresh();
+        })();
+        return;
+      }
+
       await api('/transfers', token, 'POST', {
         toPhone: to.trim(), countryCode: recipientCountryCode, amount: n, currency,
         ...(note.trim() ? { note: note.trim() } : {}),
@@ -543,7 +660,7 @@ export default function App() {
   };
 
   const doSend = () => {
-    if (!validPhone(to, recipientCountryCode)) {
+    if (!unifiedUsd && !validPhone(to, recipientCountryCode)) {
       showFeedback({
         tone: 'warning',
         icon: 'alert',
@@ -556,7 +673,18 @@ export default function App() {
       });
       return;
     }
-    if (isSamePhone(to, phone)) {
+    if (unifiedUsd && to.trim().length < 3) {
+      showFeedback({
+        tone: 'warning',
+        icon: 'alert',
+        title: rtl ? 'اختر المستلم' : 'Select a Recipient',
+        message: rtl ? 'أدخل @handle أو بريد إلكتروني أو رقم هاتف المستلم.' : 'Enter the recipient’s @handle, email, phone, or 0x address.',
+        actionLabel: rtl ? 'اختيار المستلم' : 'Choose Recipient',
+        actionType: 'edit_recipient',
+      });
+      return;
+    }
+    if (!unifiedUsd && isSamePhone(to, phone)) {
       showFeedback({
         tone: 'info',
         icon: 'alert',
@@ -587,12 +715,12 @@ export default function App() {
         icon: 'alert',
         title: rtl ? 'تجاوزت الحد الأقصى للتحويل' : 'Transfer Limit Exceeded',
         message: rtl
-          ? `الحد الأقصى للتحويل الواحد هو 50,000.00 ${currency}.`
-          : `The maximum single transfer limit is 50,000.00 ${currency}.`,
+          ? `الحد الأقصى للتحويل الواحد هو 50,000.00 ${activeCurrency}.`
+          : `The maximum single transfer limit is 50,000.00 ${activeCurrency}.`,
       });
       return;
     }
-    if (n > balance) {
+    if (n > activeBalance) {
       showFeedback({
         tone: 'warning',
         icon: 'wallet',
@@ -601,15 +729,15 @@ export default function App() {
           ? 'رصيد محفظتك الحالي لا يكفي لإتمام هذا التحويل.'
           : 'You don’t have enough available balance for this transfer.',
         detail: rtl
-          ? `المتاح: ${money(balance)} ${currency}  •  ينقصك: ${money(n - balance)} ${currency}`
-          : `Available: ${money(balance)} ${currency}  •  Short by ${money(n - balance)} ${currency}`,
-        actionLabel: currency === 'EGP' ? (rtl ? 'إضافة رصيد الآن' : 'Add Money') : undefined,
-        actionType: currency === 'EGP' ? 'topup' : undefined,
+          ? `المتاح: ${money(activeBalance)} ${activeCurrency}  •  ينقصك: ${money(n - activeBalance)} ${activeCurrency}`
+          : `Available: ${money(activeBalance)} ${activeCurrency}  •  Short by ${money(n - activeBalance)} ${activeCurrency}`,
+        actionLabel: unifiedUsd || currency === 'EGP' ? (rtl ? 'إضافة رصيد الآن' : 'Add Money') : undefined,
+        actionType: unifiedUsd || currency === 'EGP' ? 'topup' : undefined,
       });
       return;
     }
 
-    const fp = `${recipientCountryCode}|${to.trim()}|${n}|${currency}|${note.trim()}`;
+    const fp = `${recipientCountryCode}|${to.trim()}|${n}|${activeCurrency}|${note.trim()}`;
     if (transferAttempt.current?.fp !== fp) transferAttempt.current = { fp, key: makeKey() };
 
     setConfirmPrompt({
@@ -619,7 +747,7 @@ export default function App() {
       subtitle: rtl ? 'راجع تفاصيل التحويل قبل الإرسال الفوري.' : 'Review transfer details before sending instantly.',
       rows: [
         { label: w.to, value: to.trim() },
-        { label: w.amount, value: `${money(n)} ${currency}` },
+        { label: w.amount, value: `${money(n)} ${activeCurrency}` },
         { label: w.fee, value: w.free, highlight: true },
         ...(note.trim() ? [{ label: w.transactionNote, value: note.trim() }] : []),
       ],
@@ -773,7 +901,7 @@ export default function App() {
     setBusy(true);
     try {
       const r = await api<{ code: string; url?: string; checkoutPath?: string }>('/links', token, 'POST', {
-        amount: n, currency, ...(description.trim() ? { description: description.trim() } : {}),
+        amount: n, currency: activeCurrency, ...(description.trim() ? { description: description.trim() } : {}),
       });
       setLinkUrl(r.url || `${API_URL}${r.checkoutPath || `/pay/${r.code}`}`);
       showToast(rtl ? 'تم إنشاء رابط الدفع' : 'Payment link ready', 'success');
@@ -846,11 +974,15 @@ export default function App() {
       cancelLabel: w.cancel,
       onConfirm: async () => {
         try { await api(all ? '/auth/logout-all' : '/auth/logout', token, 'POST', {}); } catch {}
+        try { await privy.logoutPrivy(); } catch {}
         await Promise.all([
           SecureStore.deleteItemAsync('fawran.token'),
           SecureStore.deleteItemAsync('fawran.refreshToken'),
           SecureStore.deleteItemAsync('fawran.phone'),
         ]);
+        setOnchainWallet(null);
+        setOnchainTransfers([]);
+        lastOnchainBalanceRef.current = null;
         clearSessionState();
       },
     });
@@ -887,11 +1019,16 @@ export default function App() {
         lang={lang}
         w={w}
         rtl={rtl}
+        authMode={authMode}
+        privyAvailable={privy.available}
+        email={email}
         countryCode={countryCode}
         phone={phone}
         otp={otp}
         otpSent={otpSent}
         busy={busy}
+        onSetAuthMode={(m) => { setAuthMode(m); setOtpSent(false); setOtp(''); }}
+        onChangeEmail={setEmail}
         onSetLang={(l) => void setLanguage(l)}
         onSelectMarket={(c) => { setCountryCode(c); setRecipientCountryCode(c); setOtpSent(false); setOtp(''); }}
         onChangePhone={setPhone}
@@ -909,8 +1046,10 @@ export default function App() {
       <SendScreen
         w={w}
         rtl={rtl}
-        balance={balance}
-        currency={currency}
+        unifiedUsd={unifiedUsd}
+        contacts={directoryContacts}
+        balance={activeBalance}
+        currency={activeCurrency}
         to={to}
         amount={amount}
         note={note}
@@ -962,7 +1101,7 @@ export default function App() {
       <PaymentLinkScreen
         w={w}
         rtl={rtl}
-        currency={currency}
+        currency={activeCurrency}
         busy={busy}
         linkAmount={linkAmount}
         description={description}
@@ -984,7 +1123,7 @@ export default function App() {
         lang={lang}
         w={w}
         rtl={rtl}
-        currency={currency}
+        currency={activeCurrency}
         tx={selectedTx}
         onToast={(t) => showToast(t)}
         onBack={() => setPage('tabs')}
@@ -1233,109 +1372,10 @@ export default function App() {
     );
   }
 
-  if (page === 'global') {
-    const loadGlobalWallet = async () => {
-      try {
-        const [wRes, tRes] = await Promise.all([
-          api<OnchainWalletResponse>('/onchain/wallet', token),
-          api<OnchainTransfer[]>('/onchain/transfers', token),
-        ]);
-        setOnchainWallet(wRes);
-        setOnchainTransfers(Array.isArray(tRes) ? tRes : []);
-      } catch (e) {
-        showError(e);
-      }
-    };
-    return renderShell(
-      <GlobalWalletScreen
-        lang={lang}
-        w={w}
-        rtl={rtl}
-        busy={busy}
-        data={onchainWallet}
-        transfers={onchainTransfers}
-        onBack={() => setPage('tabs')}
-        onRefresh={() => void loadGlobalWallet()}
-        onBindWallet={async (walletAddress, handle) => {
-          setBusy(true);
-          try {
-            const res = await api<OnchainWalletResponse>('/onchain/wallet/bind', token, 'POST', {
-              walletAddress,
-              handle: handle || undefined,
-              provider: 'external',
-            });
-            setOnchainWallet(res);
-            showToast(rtl ? 'تم ربط المحفظة بنجاح' : 'Non-custodial wallet bound');
-          } catch (e) {
-            showError(e);
-          } finally {
-            setBusy(false);
-          }
-        }}
-        onSyncPrivy={async (privyAccessToken, handle) => {
-          setBusy(true);
-          try {
-            const res = await api<OnchainWalletResponse>('/onchain/privy/sync', token, 'POST', {
-              privyAccessToken,
-              handle: handle || undefined,
-            });
-            setOnchainWallet(res);
-            if (res.bound && res.wallet && res.wallet.rpcAvailable) {
-              lastOnchainBalanceRef.current = {
-                address: res.wallet.walletAddress.toLowerCase(),
-                amount: res.wallet.balanceMinor,
-              };
-            }
-            showToast(rtl ? 'تم تفعيل محفظة Privy العالمية!' : 'Privy Base wallet synced!');
-          } catch (e) {
-            showError(e);
-          } finally {
-            setBusy(false);
-          }
-        }}
-        onPrepareUsdcSend={async (recipient, amountMinor) => {
-          try {
-            return await api<PreparedUsdcTx>('/onchain/transfers/prepare', token, 'POST', {
-              recipient,
-              amountMinor,
-            });
-          } catch (e) {
-            showError(e);
-            return null;
-          }
-        }}
-        onErrorMsg={(msg) => showFeedback({ tone: 'warning', icon: 'alert', title: rtl ? 'تنبيه' : 'Check details', message: msg })}
-        onResolveRecipient={async (query) => {
-          setBusy(true);
-          try {
-            return await api<ResolvedRecipient>('/directory/resolve?q=' + encodeURIComponent(query), token);
-          } catch (e) {
-            showError(e);
-            return null;
-          } finally {
-            setBusy(false);
-          }
-        }}
-        onRecordTx={async (txHash, txMemo) => {
-          setBusy(true);
-          try {
-            await api('/onchain/transfers/record', token, 'POST', {
-              txHash,
-              memo: txMemo || undefined,
-            });
-            await loadGlobalWallet();
-            showToast(rtl ? 'تم توثيق التحويل على Base' : 'Base USDC transfer verified & saved');
-          } catch (e) {
-            showError(e);
-          } finally {
-            setBusy(false);
-          }
-        }}
-        onToast={(t) => showToast(t)}
-      />,
-      0.85,
-    );
-  }
+  const rampUrl =
+    onchainWallet?.wallet && onchainWallet?.config?.rampProvider && onchainWallet?.config?.rampBaseUrl
+      ? `${onchainWallet.config.rampBaseUrl}?cryptoCurrencyCode=USDC&network=base&walletAddress=${encodeURIComponent(onchainWallet.wallet.walletAddress)}&fiatCurrency=USD&fiatAmount=100`
+      : null;
 
   return renderShell(
     <View style={{ flex: 1 }}>
@@ -1345,16 +1385,28 @@ export default function App() {
           w={w}
           rtl={rtl}
           phone={phone}
-          balance={balance}
+          handle={onchainWallet?.wallet?.handle ?? null}
+          unifiedUsd={unifiedUsd}
+          displayCurrency={displayCurrency}
+          usdRates={onchainWallet?.rates}
+          contacts={directoryContacts}
+          balance={activeBalance}
           balanceVisible={balanceVisible}
-          currency={currency}
+          currency={activeCurrency}
           wallets={wallets}
-          tx={tx}
+          tx={unifiedTx}
           paymentRequests={paymentRequests}
           refreshing={refreshing}
           onRefresh={() => void refresh()}
           onToggleBalanceVisible={() => setBalanceVisible((v) => !v)}
-          onSelectCurrency={(c) => void createCurrencyWallet(c)}
+          onSelectCurrency={(c) => {
+            if (unifiedUsd) {
+              setDisplayCurrency(c);
+              showToast(rtl ? `عرض المعادل بعملة ${c}` : `Showing live ${c} equivalent`, 'info');
+            } else {
+              void createCurrencyWallet(c);
+            }
+          }}
           onOpenSend={(prefill) => {
             setAmount('');
             setTo(prefill || '');
@@ -1387,8 +1439,8 @@ export default function App() {
           lang={lang}
           w={w}
           rtl={rtl}
-          currency={currency}
-          tx={tx}
+          currency={activeCurrency}
+          tx={unifiedTx}
           filter={activityFilter}
           search={activitySearch}
           refreshing={refreshing}
@@ -1424,30 +1476,38 @@ export default function App() {
           w={w}
           rtl={rtl}
           phone={phone}
-          currency={currency}
+          email={onchainWallet?.wallet?.email ?? null}
+          handle={onchainWallet?.wallet?.handle ?? null}
+          walletAddress={onchainWallet?.wallet?.walletAddress ?? null}
+          currency={activeCurrency}
           sessions={sessions}
           busy={busy}
           onSetLang={(l) => void setLanguage(l)}
           onOpenBusiness={openBusiness}
-          onOpenGlobalWallet={() => {
-            setPage('global');
-            void Promise.all([
-              api<OnchainWalletResponse>('/onchain/wallet', token),
-              api<OnchainTransfer[]>('/onchain/transfers', token),
-            ]).then(([wRes, tRes]) => {
-              setOnchainWallet(wRes);
-              if (wRes.bound && wRes.wallet && wRes.wallet.rpcAvailable) {
-                lastOnchainBalanceRef.current = {
-                  address: wRes.wallet.walletAddress.toLowerCase(),
-                  amount: wRes.wallet.balanceMinor,
-                };
-              }
-              setOnchainTransfers(Array.isArray(tRes) ? tRes : []);
-            }).catch((e) => showError(e));
-          }}
+          onUpdateHandle={
+            onchainWallet?.wallet
+              ? async (newHandle) => {
+                  setBusy(true);
+                  try {
+                    const updated = await api<OnchainWalletResponse>('/onchain/wallet/bind', token, 'POST', {
+                      walletAddress: onchainWallet.wallet!.walletAddress,
+                      handle: newHandle,
+                      provider: onchainWallet.wallet!.provider,
+                    });
+                    setOnchainWallet(updated);
+                    showToast(rtl ? `تم تحديث الاسم إلى ${updated.wallet?.handle}` : `Handle updated to ${updated.wallet?.handle}`);
+                  } catch (e) {
+                    showError(e);
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
           onRevokeSession={(id) => void revokeSession(id)}
           onLogout={() => promptLogout(false)}
           onLogoutAll={() => promptLogout(true)}
+          onToast={(t) => showToast(t)}
         />
       )}
 
@@ -1497,6 +1557,12 @@ export default function App() {
         busy={busy}
         amount={amount}
         method={method}
+        unifiedUsd={unifiedUsd}
+        walletAddress={onchainWallet?.wallet?.walletAddress ?? null}
+        isTestnet={onchainWallet?.config?.isTestnet ?? false}
+        rampUrl={rampUrl}
+        explorerUrl={onchainWallet?.wallet?.explorerUrl ?? null}
+        onToast={(t) => showToast(t)}
         onChangeAmount={setAmount}
         onChangeMethod={setMethod}
         onConfirm={() => void doTopup()}

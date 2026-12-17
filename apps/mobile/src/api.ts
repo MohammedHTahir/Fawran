@@ -51,6 +51,7 @@ export type OnchainConfig = {
 export type OnchainWallet = {
   walletAddress: string;
   handle: string | null;
+  email?: string | null;
   chain: 'base-sepolia' | 'base';
   provider: 'privy' | 'turnkey' | 'external';
   currency: 'USD';
@@ -62,7 +63,17 @@ export type OnchainWallet = {
   createdAt: string;
   updatedAt: string;
 };
-export type OnchainWalletResponse = { bound: boolean; config: OnchainConfig; wallet: OnchainWallet | null };
+export type OnchainWalletResponse = { bound: boolean; config: OnchainConfig; rates?: Record<string, number>; wallet: OnchainWallet | null };
+export type DirectoryContact = { handle: string | null; label: string; identifier: string; walletAddress: string };
+export type PreparedUsdcTx = {
+  chain: string;
+  chainId: number;
+  to: string;
+  data: string;
+  recipientAddress: string;
+  recipientHandle: string | null;
+  amountMinor: number;
+};
 export type OnchainTransfer = {
   id: string;
   txHash: string;
@@ -71,6 +82,7 @@ export type OnchainTransfer = {
   direction: 'incoming' | 'outgoing';
   fromAddress: string;
   toAddress: string;
+  counterpartyLabel?: string;
   amountMinor: number;
   amountBaseUnits: string;
   currency: string;

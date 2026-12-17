@@ -268,12 +268,18 @@ export function PaymentLinkScreen(props: {
 export function TopupModal(props: {
   visible: boolean; w: Copy; rtl: boolean; busy: boolean;
   amount: string; method: string;
+  unifiedUsd?: boolean;
+  walletAddress?: string | null;
+  isTestnet?: boolean;
+  rampUrl?: string | null;
+  explorerUrl?: string | null;
+  onToast?: (msg: string) => void;
   onChangeAmount: (v: string) => void;
   onChangeMethod: (m: string) => void;
   onConfirm: () => void;
   onClose: () => void;
 }) {
-  const { visible, w, rtl, busy, amount, method } = props;
+  const { visible, w, rtl, busy, amount, method, unifiedUsd, walletAddress, isTestnet, rampUrl, explorerUrl } = props;
   const presets = ['50', '100', '250', '500'];
   const methods = [
     { key: 'instapay', label: w.instapay },
@@ -285,38 +291,85 @@ export function TopupModal(props: {
       <Pressable style={styles.modalOverlay} onPress={props.onClose}>
         <Pressable style={styles.modalCard} onPress={() => undefined}>
           <View style={styles.sheetHandle} />
-          <Text style={styles.modalTitle}>{w.topup}</Text>
-          <TextInput
-            value={amount}
-            onChangeText={props.onChangeAmount}
-            placeholder="0.00 EGP"
-            placeholderTextColor={COLORS.textSubtle}
-            keyboardType="decimal-pad"
-            style={[styles.input, { fontSize: 26, textAlign: 'center' }]}
-          />
-          <View style={styles.presetRow}>
-            {presets.map((p) => (
-              <Pressable key={p} onPress={() => props.onChangeAmount(p)} style={[styles.chip, amount === p && styles.chipActive]}>
-                <Text style={[styles.chipText, amount === p && styles.chipTextActive]}>{p} EGP</Text>
+          <Text style={styles.modalTitle}>{unifiedUsd ? (rtl ? 'إضافة رصيد USD' : 'Add Money (USD)') : w.topup}</Text>
+          {unifiedUsd ? (
+            <View style={{ gap: 12 }}>
+              <Text style={[styles.noteText, { marginTop: 0 }]}>
+                {rtl
+                  ? 'أضف رصيداً فورياً إلى محفظة فوران العالمية الخاصة بك عبر البطاقة أو Apple Pay أو التحويل المباشر.'
+                  : 'Fund your unified Fawran USD balance via Apple Pay / Card, or receive directly to your personal wallet.'}
+              </Text>
+              {rampUrl ? (
+                <Pressable onPress={() => void Linking.openURL(rampUrl)} style={styles.whiteBtn}>
+                  <Text style={styles.whiteBtnText}>{rtl ? 'إضافة عبر Apple Pay / البطاقة' : 'Add Money via Card / Apple Pay'}</Text>
+                </Pressable>
+              ) : null}
+              {isTestnet ? (
+                <Pressable onPress={() => void Linking.openURL('https://faucet.circle.com/')} style={rampUrl ? styles.ghostBtn : styles.whiteBtn}>
+                  <Text style={rampUrl ? styles.ghostBtnText : styles.whiteBtnText}>
+                    {rtl ? 'احصل على رصيد USD تجريبي مجاناً' : 'Claim Free Testnet USD (Circle Faucet)'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {walletAddress ? (
+                <View style={styles.urlBox}>
+                  <Text style={{ color: COLORS.textMuted, fontSize: 11, marginBottom: 4 }}>
+                    {rtl ? 'عنوان الاستلام الشخصي (Base USDC)' : 'Your Receive Address (Base USDC)'}
+                  </Text>
+                  <Text selectable style={styles.urlText} numberOfLines={2}>{walletAddress}</Text>
+                </View>
+              ) : null}
+              <View style={styles.btnPair}>
+                {walletAddress ? (
+                  <Pressable
+                    onPress={() => void Clipboard.setStringAsync(walletAddress).then(() => props.onToast?.(rtl ? 'تم نسخ العنوان' : 'Address copied'))}
+                    style={[styles.ghostBtn, { flex: 1 }]}
+                  >
+                    <Text style={styles.ghostBtnText}>{rtl ? 'نسخ العنوان' : 'Copy Address'}</Text>
+                  </Pressable>
+                ) : null}
+                {explorerUrl ? (
+                  <Pressable onPress={() => void Linking.openURL(explorerUrl)} style={[styles.ghostBtn, { flex: 1 }]}>
+                    <Text style={styles.ghostBtnText}>Basescan ↗</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          ) : (
+            <>
+              <TextInput
+                value={amount}
+                onChangeText={props.onChangeAmount}
+                placeholder="0.00 EGP"
+                placeholderTextColor={COLORS.textSubtle}
+                keyboardType="decimal-pad"
+                style={[styles.input, { fontSize: 26, textAlign: 'center' }]}
+              />
+              <View style={styles.presetRow}>
+                {presets.map((p) => (
+                  <Pressable key={p} onPress={() => props.onChangeAmount(p)} style={[styles.chip, amount === p && styles.chipActive]}>
+                    <Text style={[styles.chipText, amount === p && styles.chipTextActive]}>{p} EGP</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <View style={{ gap: 8 }}>
+                {methods.map((m) => (
+                  <Pressable
+                    key={m.key}
+                    onPress={() => props.onChangeMethod(m.key)}
+                    style={[styles.methodRow, method === m.key && styles.methodRowActive]}
+                  >
+                    <Text style={styles.methodLabel}>{m.label}</Text>
+                    <View style={[styles.radio, method === m.key && styles.radioActive]} />
+                  </Pressable>
+                ))}
+              </View>
+              <Pressable disabled={busy} onPress={props.onConfirm} style={[styles.whiteBtn, { marginTop: 6 }]}>
+                {busy ? <ActivityIndicator color={COLORS.bg} /> : <Text style={styles.whiteBtnText}>{w.add}</Text>}
               </Pressable>
-            ))}
-          </View>
-          <View style={{ gap: 8 }}>
-            {methods.map((m) => (
-              <Pressable
-                key={m.key}
-                onPress={() => props.onChangeMethod(m.key)}
-                style={[styles.methodRow, method === m.key && styles.methodRowActive]}
-              >
-                <Text style={styles.methodLabel}>{m.label}</Text>
-                <View style={[styles.radio, method === m.key && styles.radioActive]} />
-              </Pressable>
-            ))}
-          </View>
-          <Pressable disabled={busy} onPress={props.onConfirm} style={[styles.whiteBtn, { marginTop: 6 }]}>
-            {busy ? <ActivityIndicator color={COLORS.bg} /> : <Text style={styles.whiteBtnText}>{w.add}</Text>}
-          </Pressable>
-          <Text style={styles.noteText}>{w.mock}</Text>
+              <Text style={styles.noteText}>{w.mock}</Text>
+            </>
+          )}
         </Pressable>
       </Pressable>
     </Modal>

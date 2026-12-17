@@ -57,6 +57,16 @@ describe('Path 1 Non-Custodial Base USDC & Directory API', () => {
         return {
           privyUserId: 'did:privy:test-user-c',
           walletAddress: '0x3333333333333333333333333333333333333333',
+          email: 'mona@fawran.app',
+          phone: null,
+        };
+      }
+      if (accessToken === 'valid-privy-jwt-unified-jack') {
+        return {
+          privyUserId: 'did:privy:unified-jack',
+          walletAddress: '0x4444444444444444444444444444444444444444',
+          email: 'lloydjack276@gmail.com',
+          phone: null,
         };
       }
       throw new Error('bad token');
@@ -204,5 +214,34 @@ describe('Path 1 Non-Custodial Base USDC & Directory API', () => {
       .set('Authorization', `Bearer ${tokenC}`)
       .send({ recipient: '@mona_global', amountMinor: 100 })
       .expect(400);
+  });
+
+  it('performs unified single login via POST /auth/privy and resolves by email + contacts', async () => {
+    const loginRes = await request(app.getHttpServer())
+      .post('/auth/privy')
+      .send({ privyAccessToken: 'valid-privy-jwt-unified-jack' })
+      .expect(201);
+
+    expect(loginRes.body.token).toBeTruthy();
+    expect(loginRes.body.defaultCurrency).toBe('USD');
+    expect(loginRes.body.handle).toBe('@lloydjack276');
+    expect(loginRes.body.email).toBe('lloydjack276@gmail.com');
+    expect(loginRes.body.walletAddress).toBe('0x4444444444444444444444444444444444444444');
+
+    // Another user can resolve Jack by email directly
+    const byEmail = await request(app.getHttpServer())
+      .get('/directory/resolve?q=lloydjack276@gmail.com')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .expect(200);
+    expect(byEmail.body.walletAddress).toBe('0x4444444444444444444444444444444444444444');
+    expect(byEmail.body.handle).toBe('@lloydjack276');
+
+    // Directory contacts returns other active Fawran accounts
+    const contacts = await request(app.getHttpServer())
+      .get('/directory/contacts')
+      .set('Authorization', `Bearer ${loginRes.body.token}`)
+      .expect(200);
+    expect(Array.isArray(contacts.body)).toBe(true);
+    expect(contacts.body.some((c: any) => c.handle === '@ahmed_cairo')).toBe(true);
   });
 });

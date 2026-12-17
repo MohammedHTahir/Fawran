@@ -11,7 +11,8 @@ export interface FawranPrivyContextValue {
   ready: boolean;
   authenticated: boolean;
   embeddedAddress: string | null;
-  loginAndSync: () => Promise<void>;
+  sendEmailCode: (email: string) => Promise<void>;
+  verifyEmailCode: (code: string) => Promise<{ accessToken: string; walletAddress: string }>;
   getPrivyAccessToken: () => Promise<string | null>;
   sendPreparedUsdcTx: (tx: SendPreparedTxInput) => Promise<string>;
   logoutPrivy: () => Promise<void>;
@@ -22,8 +23,11 @@ const defaultValue: FawranPrivyContextValue = {
   ready: true,
   authenticated: false,
   embeddedAddress: null,
-  loginAndSync: async () => {
-    throw new Error('Privy embedded wallet modal is active on the Web/PWA build; native Expo SDK integration comes in the next native dev build.');
+  sendEmailCode: async () => {
+    throw new Error('Headless Privy Email OTP is active on Web/PWA.');
+  },
+  verifyEmailCode: async () => {
+    throw new Error('Headless Privy Email OTP is active on Web/PWA.');
   },
   getPrivyAccessToken: async () => null,
   sendPreparedUsdcTx: async () => {

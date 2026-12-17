@@ -13,6 +13,8 @@ const MAX_TRANSFER_MINOR = 5_000_000;
 interface SendScreenProps {
   w: Copy;
   rtl: boolean;
+  unifiedUsd?: boolean;
+  contacts?: Array<{ handle: string | null; label: string; identifier: string; walletAddress: string }>;
   balance: number;
   currency: string;
   to: string;
@@ -49,7 +51,21 @@ export function SendScreen(props: SendScreenProps) {
   const hasNote = Boolean(note.trim());
 
   const confirmRecipient = () => {
-    if (!to.trim() || !validPhone(to, recipientCountryCode)) {
+    const val = to.trim();
+    if (props.unifiedUsd) {
+      if (!val || val.length < 3) {
+        setRecipientErr(
+          rtl
+            ? 'أدخل @handle أو بريد إلكتروني أو رقم موبايل أو عنوان 0x'
+            : 'Enter a @handle, email, mobile number, or 0x address',
+        );
+        return;
+      }
+      setRecipientErr(null);
+      setRecipientSheet(false);
+      return;
+    }
+    if (!val || !validPhone(val, recipientCountryCode)) {
       setRecipientErr(
         rtl
           ? `أدخل رقم موبايل صحيح لدولة ${recipientCountryCode}`
@@ -189,29 +205,46 @@ export function SendScreen(props: SendScreenProps) {
           <Pressable style={styles.modalCard} onPress={() => undefined}>
             <View style={styles.sheetHandle} />
             <Text style={styles.modalTitle}>{w.recipient}</Text>
-            <View style={styles.marketRow}>
-              {MARKETS.map((m) => {
-                const active = recipientCountryCode === m.code;
-                return (
-                  <Pressable
-                    key={m.code}
-                    onPress={() => props.onChangeCountry(m.code)}
-                    style={[styles.marketChip, active && styles.marketChipActive]}
-                  >
-                    <Text style={[styles.marketText, active && styles.marketTextActive]}>{m.code}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            {!props.unifiedUsd && (
+              <View style={styles.marketRow}>
+                {MARKETS.map((m) => {
+                  const active = recipientCountryCode === m.code;
+                  return (
+                    <Pressable
+                      key={m.code}
+                      onPress={() => props.onChangeCountry(m.code)}
+                      style={[styles.marketChip, active && styles.marketChipActive]}
+                    >
+                      <Text style={[styles.marketText, active && styles.marketTextActive]}>{m.code}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
             <TextInput
               value={to}
               onChangeText={(v) => { setRecipientErr(null); props.onChangeTo(v); }}
-              placeholder="010 2222 3333"
+              placeholder={props.unifiedUsd ? '@handle, email, phone, or 0x...' : '010 2222 3333'}
               placeholderTextColor="rgba(255,255,255,0.34)"
-              keyboardType="phone-pad"
+              keyboardType={props.unifiedUsd ? 'email-address' : 'phone-pad'}
+              autoCapitalize="none"
+              autoCorrect={false}
               autoFocus
               style={[styles.modalInput, recipientErr && { borderColor: COLORS.danger }]}
             />
+            {props.unifiedUsd && props.contacts && props.contacts.length > 0 && (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                {props.contacts.slice(0, 6).map((c) => (
+                  <Pressable
+                    key={c.walletAddress}
+                    onPress={() => { props.onChangeTo(c.identifier); setRecipientErr(null); setRecipientSheet(false); }}
+                    style={[styles.marketChip, { paddingHorizontal: 12 }]}
+                  >
+                    <Text style={styles.marketText}>{c.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
             {recipientErr ? <Text style={styles.inlineErr}>{recipientErr}</Text> : null}
             <Pressable style={styles.modalDoneBtn} onPress={confirmRecipient}>
               <Text style={styles.modalDoneText}>{rtl ? 'تم' : 'Done'}</Text>
