@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Share, StyleS
 import * as Clipboard from 'expo-clipboard';
 import { AuthSession, RewardSummary, Tx } from '../api';
 import { IconArrowIn, IconArrowOut, IconBriefcase, IconSearch } from '../components/Icons';
-import { Copy, Lang, money } from '../i18n';
+import { Copy, formatTxSubtitle, Lang, money } from '../i18n';
 import { COLORS } from '../theme';
 
 /* ─────────────────────────── Activity Screen ─────────────────────────── */
@@ -108,7 +108,7 @@ export function ActivityScreen(props: {
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.txTitle, { textAlign: rtl ? 'right' : 'left' }]}>{txLabel(item)}</Text>
                   <Text style={[styles.mutedSmall, { textAlign: rtl ? 'right' : 'left' }]} numberOfLines={1}>
-                    {item.memo || new Date(item.createdAt).toLocaleString(props.lang === 'ar' ? 'ar-EG' : 'en-GB')}
+                    {formatTxSubtitle(item.memo, item.createdAt, props.lang)}
                   </Text>
                 </View>
                 <Text style={[styles.txAmount, incoming && { color: COLORS.positive }]}>

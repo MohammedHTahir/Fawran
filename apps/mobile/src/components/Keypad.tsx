@@ -67,6 +67,7 @@ export function NumericKeypad({ value, onChange }: KeypadProps) {
 
 const styles = StyleSheet.create({
   tray: {
+    direction: 'ltr',
     backgroundColor: '#121318',
     borderTopLeftRadius: 30,
     borderTopRightRadius: 30,

@@ -230,7 +230,7 @@ export class PayPageController {
 <body>
   <div class="card">
     <div class="brand">
-      <div class="brand-left"><div class="logo">ف</div><strong>Fawran Pay</strong></div>
+      <div class="brand-left"><div class="logo"><svg width="20" height="20" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M 26 49 C 34 30 40 21 52 21 L 78 21 C 74 30 69 36 59 36 L 47 36 C 39 36 33 41 28 49 Z" fill="#FFFFFF"/><path d="M 23 79 L 33 56 C 38 46 44 43 53 43 L 70 43 C 66 52 61 58 51 58 L 47 58 C 42 58 40 61 37 67 C 34 73 31 79 23 79 Z" fill="#FFFFFF"/><path d="M 33 56 L 23 79 C 31 79 34 73 37 67" stroke="#FF3B4E" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></div><strong>Fawran</strong></div>
       <div class="badge" id="statusBadge">${statusLabel}</div>
     </div>
     <div class="amount-block">

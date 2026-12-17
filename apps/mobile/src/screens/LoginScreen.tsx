@@ -3,7 +3,7 @@ import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, Sc
 import { MarketCode } from '../api';
 import { HeroCardsGraphic } from '../components/AuroraBackground';
 import { GlassSurface } from '../components/GlassSurface';
-import { IconChevronDown } from '../components/Icons';
+import { FawranMark, IconChevronDown } from '../components/Icons';
 import { Copy, Lang, MARKETS } from '../i18n';
 import { COLORS } from '../theme';
 
@@ -51,8 +51,12 @@ export function LoginScreen(props: LoginScreenProps) {
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-        {/* Minimal floating language switcher */}
-        <View style={[styles.topRow, { justifyContent: rtl ? 'flex-start' : 'flex-end' }]}>
+        {/* Minimal top brand mark + floating language switcher */}
+        <View style={[styles.topRow, { flexDirection: rtl ? 'row-reverse' : 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+          <View style={{ flexDirection: rtl ? 'row-reverse' : 'row', alignItems: 'center', gap: 7 }}>
+            <FawranMark size={24} />
+            <Text style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '600', letterSpacing: -0.3 }}>Fawran</Text>
+          </View>
           <Pressable accessibilityRole="button" onPress={() => props.onSetLang(rtl ? 'en' : 'ar')}>
             <GlassSurface variant="pill" radius={18} style={styles.langPill}>
               <Text style={styles.langText}>{rtl ? 'EN' : 'العربية'}</Text>

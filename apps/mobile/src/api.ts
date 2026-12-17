@@ -1,4 +1,4 @@
-import * as SecureStore from 'expo-secure-store';
+import * as SecureStore from './storage';
 import { Copy } from './i18n';
 
 export type MarketCode = 'AE' | 'EG' | 'SA' | 'GB' | 'US';

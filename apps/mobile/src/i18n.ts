@@ -311,3 +311,25 @@ export const validPhone = (s: string, countryCode: MarketCode = 'EG') => {
 };
 
 export const makeKey = () => 'fawran-' + Date.now() + '-' + Math.random().toString(36).slice(2, 12);
+
+/**
+ * Strips raw internal ledger/provider references (e.g. `mock_uuid:topup:EGP:...`)
+ * into clean human-friendly subtitles while keeping real user-written notes intact.
+ */
+export const formatTxSubtitle = (memo: string | null | undefined, createdAt: string, lang: Lang): string => {
+  const dateLabel = new Date(createdAt).toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-GB', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const m = (memo ?? '').trim();
+  if (!m) return dateLabel;
+  if (/^(mock_|fawran-|blnk_|txn_|link_|req_)/i.test(m) || m.includes(':topup:') || m.includes(':transfer:')) {
+    if (m.includes(':instapay')) return (lang === 'ar' ? 'إنستاباي' : 'InstaPay') + ' · ' + dateLabel;
+    if (m.includes(':card')) return (lang === 'ar' ? 'بطاقة بنكية' : 'Bank Card') + ' · ' + dateLabel;
+    if (m.includes(':wallet')) return (lang === 'ar' ? 'محفظة إلكترونية' : 'Mobile Wallet') + ' · ' + dateLabel;
+    return dateLabel;
+  }
+  return m;
+};

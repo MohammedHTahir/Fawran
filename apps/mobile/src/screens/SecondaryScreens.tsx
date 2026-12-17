@@ -1,5 +1,5 @@
 import React from 'react';
-import { ActivityIndicator, Linking, Modal, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Linking, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import QRCode from 'react-native-qrcode-svg';
 import { MarketCode, ReceiveCode, Tx, WalletPaymentRequest } from '../api';
@@ -236,7 +236,19 @@ export function PaymentLinkScreen(props: {
               <Text style={styles.ghostBtnText}>{w.copy}</Text>
             </Pressable>
             <Pressable
-              onPress={() => void Share.share({ message: `${rtl ? 'ادفع عبر فوران' : 'Pay with Fawran'}${parsed ? ` (${money(parsed)} ${currency})` : ''}: ${linkUrl}`, url: linkUrl })}
+              onPress={() => {
+                const text = `${rtl ? 'ادفع عبر فوران' : 'Pay with Fawran'}${parsed ? ` (${money(parsed)} ${currency})` : ''}: ${linkUrl}`;
+                if (Platform.OS === 'web') {
+                  const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+                  if (nav?.share) {
+                    void nav.share({ title: 'Fawran', text, url: linkUrl }).catch(() => undefined);
+                  } else {
+                    void Clipboard.setStringAsync(linkUrl).then(() => props.onToast(w.copied));
+                  }
+                } else {
+                  void Share.share({ message: text, url: linkUrl });
+                }
+              }}
               style={[styles.ghostBtn, { flex: 1 }]}
             >
               <Text style={styles.ghostBtnText}>{w.share}</Text>

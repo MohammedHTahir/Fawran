@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
+import * as SecureStore from './src/storage';
 import * as Clipboard from 'expo-clipboard';
 import {
   api, API_URL, ApiError, AuthSession, MarketCode, MerchantAnalytics, MerchantDetails,
@@ -22,7 +22,7 @@ import { SendScreen } from './src/screens/SendScreen';
 import { AccountScreen, ActivityScreen, RewardsScreen } from './src/screens/TabsScreens';
 import { COLORS } from './src/theme';
 
-const TOP_INSET = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 28) + 6 : 52;
+const TOP_INSET = Platform.OS === 'web' ? 18 : Platform.OS === 'android' ? (StatusBar.currentHeight ?? 28) + 6 : 52;
 const MAX_TRANSFER_MINOR = 5_000_000;
 
 const phoneCoreDigits = (raw: string) => raw.replace(/[^0-9]/g, '').replace(/^00/, '').slice(-10);

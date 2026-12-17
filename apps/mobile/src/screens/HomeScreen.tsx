@@ -7,7 +7,7 @@ import {
   IconArrowIn, IconArrowOut, IconBell, IconChevronDown, IconEye, IconGrid,
   IconLink, IconMore, IconPlus, IconQr, IconReceive, IconSearch, IconSend, IconSliders, IconSwap,
 } from '../components/Icons';
-import { Copy, Lang, money, moneyParts } from '../i18n';
+import { Copy, formatTxSubtitle, Lang, money, moneyParts } from '../i18n';
 import { COLORS, CURRENCY_SYMBOLS } from '../theme';
 
 interface HomeScreenProps {
@@ -255,7 +255,7 @@ export function HomeScreen(props: HomeScreenProps) {
                         {txLabel(item)}
                       </Text>
                       <Text style={[styles.txDate, { textAlign: rtl ? 'right' : 'left' }]} numberOfLines={1}>
-                        {item.memo || new Date(item.createdAt).toLocaleDateString(props.lang === 'ar' ? 'ar-EG' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                        {formatTxSubtitle(item.memo, item.createdAt, props.lang)}
                       </Text>
                     </View>
                     <Text style={[styles.txAmt, incoming && { color: COLORS.positive }]}>

@@ -11,3 +11,4 @@
 coverage/
 infra/staging/blnk.json
 infra/staging/.env.staging
+marketing/

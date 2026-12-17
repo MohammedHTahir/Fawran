@@ -89,9 +89,10 @@ export function MiniCardBadge() {
  * Glossy 3D fanned matte-black payment cards hero matching the left onboarding mockup.
  */
 export function HeroCardsGraphic() {
+  const cardFont = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
   return (
-    <View style={styles.cardsWrap}>
-      <Svg width={310} height={275} viewBox="0 0 310 275">
+    <View style={[styles.cardsWrap, { direction: 'ltr' }]}>
+      <Svg width={310} height={275} viewBox="0 0 310 275" style={{ direction: 'ltr' }}>
         <Defs>
           <LinearGradient id="c1Fill" x1="0" y1="0" x2="1" y2="1">
             <Stop offset="0%" stopColor="#2B2C3B" />
@@ -125,25 +126,33 @@ export function HeroCardsGraphic() {
         {/* Bottom-left tilted card */}
         <G transform="translate(26, 108) rotate(-29)">
           <Rect x="0" y="0" width="114" height="156" rx="14" fill="url(#c1Fill)" stroke="url(#cardEdge)" strokeWidth="1" />
-          <Path d="M48 118 L59 134 L73 98" stroke="#D9323F" strokeWidth="4.4" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+          <G transform="translate(40, 100) scale(0.36)">
+            <Path d="M 26 49 C 34 30 40 21 52 21 L 78 21 C 74 30 69 36 59 36 L 47 36 C 39 36 33 41 28 49 Z" fill="#FFFFFF" opacity="0.9" />
+            <Path d="M 23 79 L 33 56 C 38 46 44 43 53 43 L 70 43 C 66 52 61 58 51 58 L 47 58 C 42 58 40 61 37 67 C 34 73 31 79 23 79 Z" fill="#FFFFFF" opacity="0.9" />
+            <Path d="M 33 56 L 23 79 C 31 79 34 73 37 67" stroke="#FF3B4E" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+          </G>
         </G>
 
-        {/* Center card */}
-        <G transform="translate(76, 62) rotate(-13)">
+        {/* Center card — always locked LTR so card branding & digits stay aligned in Arabic */}
+        <G transform="translate(64, 58) rotate(-15)">
           <Rect x="0" y="0" width="122" height="168" rx="15" fill="url(#c2Fill)" stroke="url(#cardEdge)" strokeWidth="1.1" />
-          <SvgText x="46" y="34" fill="#FFFFFF" fontSize="14" fontWeight="800" letterSpacing="1.2">FAWRAN</SvgText>
-          <SvgText x="18" y="68" fill="rgba(255,255,255,0.68)" fontSize="7.5" fontWeight="600" letterSpacing="0.8">EGYPT PAY</SvgText>
-          <SvgText x="18" y="84" fill="rgba(255,255,255,0.45)" fontSize="8" letterSpacing="1.1">4600 1234 5678</SvgText>
-          <SvgText x="18" y="108" fill="rgba(255,255,255,0.38)" fontSize="7">000</SvgText>
-          <SvgText x="18" y="128" fill="rgba(255,255,255,0.38)" fontSize="7">12/29</SvgText>
+          <SvgText x="16" y="34" textAnchor="start" fontFamily={cardFont} fill="#FFFFFF" fontSize="11.5" fontWeight="700" letterSpacing="1.5">FAWRAN</SvgText>
+          <SvgText x="16" y="68" textAnchor="start" fontFamily={cardFont} fill="rgba(255,255,255,0.68)" fontSize="7" fontWeight="600" letterSpacing="0.9">GLOBAL PAY</SvgText>
+          <SvgText x="16" y="84" textAnchor="start" fontFamily={cardFont} fill="rgba(255,255,255,0.48)" fontSize="7.2" letterSpacing="0.9">4600 1234 5678</SvgText>
+          <SvgText x="16" y="108" textAnchor="start" fontFamily={cardFont} fill="rgba(255,255,255,0.40)" fontSize="7">000</SvgText>
+          <SvgText x="16" y="128" textAnchor="start" fontFamily={cardFont} fill="rgba(255,255,255,0.40)" fontSize="7">12/29</SvgText>
         </G>
 
         {/* Front right floating metallic chip card */}
-        <G transform="translate(166, 22) rotate(16)">
+        <G transform="translate(178, 26) rotate(17)">
           <Rect x="0" y="0" width="122" height="168" rx="15" fill="url(#c3Fill)" stroke="url(#cardEdge)" strokeWidth="1.2" />
           <Rect x="72" y="20" width="26" height="20" rx="4.5" fill="url(#emvChip)" />
           <Path d="M72 27 H98 M72 33 H98 M85 20 V40" stroke="rgba(12,14,20,0.45)" strokeWidth="0.9" />
-          <Path d="M22 126 L35 142 L52 106" stroke="#E03846" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+          <G transform="translate(18, 102) scale(0.42)">
+            <Path d="M 26 49 C 34 30 40 21 52 21 L 78 21 C 74 30 69 36 59 36 L 47 36 C 39 36 33 41 28 49 Z" fill="#FFFFFF" />
+            <Path d="M 23 79 L 33 56 C 38 46 44 43 53 43 L 70 43 C 66 52 61 58 51 58 L 47 58 C 42 58 40 61 37 67 C 34 73 31 79 23 79 Z" fill="#FFFFFF" />
+            <Path d="M 33 56 L 23 79 C 31 79 34 73 37 67" stroke="#FF3B4E" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+          </G>
         </G>
       </Svg>
     </View>

@@ -1,5 +1,5 @@
 import React from 'react';
-import Svg, { Path, Circle, Rect, Line } from 'react-native-svg';
+import Svg, { Path, Circle, Rect, Line, Defs, LinearGradient, Stop } from 'react-native-svg';
 
 interface IconProps {
   size?: number;
@@ -172,5 +172,36 @@ export const IconBriefcase = ({ size = 18, color = '#FFFFFF', strokeWidth = 1.75
   <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
     <Rect x="3" y="7" width="18" height="13" rx="2.5" stroke={color} strokeWidth={strokeWidth} />
     <Path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" stroke={color} strokeWidth={strokeWidth} />
+  </Svg>
+);
+
+export const FawranMark = ({ size = 24 }: { size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 100 100" fill="none">
+    <Defs>
+      <LinearGradient id="fawranTipGlow" x1="0" y1="1" x2="0.6" y2="0.4">
+        <Stop offset="0%" stopColor="#FF3B4E" />
+        <Stop offset="55%" stopColor="#FF5263" stopOpacity="0.85" />
+        <Stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+      </LinearGradient>
+    </Defs>
+    {/* Upper sweeping kinetic blade */}
+    <Path
+      d="M 26 49 C 34 30 40 21 52 21 L 78 21 C 74 30 69 36 59 36 L 47 36 C 39 36 33 41 28 49 Z"
+      fill="#FFFFFF"
+    />
+    {/* Lower sweeping kinetic blade */}
+    <Path
+      d="M 23 79 L 33 56 C 38 46 44 43 53 43 L 70 43 C 66 52 61 58 51 58 L 47 58 C 42 58 40 61 37 67 C 34 73 31 79 23 79 Z"
+      fill="#FFFFFF"
+    />
+    {/* Signature ruby-crimson spark highlight along the lower tail */}
+    <Path
+      d="M 33 56 L 23 79 C 31 79 34 73 37 67"
+      stroke="url(#fawranTipGlow)"
+      strokeWidth="3.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      fill="none"
+    />
   </Svg>
 );

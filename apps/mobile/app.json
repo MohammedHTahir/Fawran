@@ -5,9 +5,15 @@
     "scheme": "fawran",
     "version": "0.2.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#070709",
     "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#070709"
+    },
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.fawran.app"
@@ -15,11 +21,32 @@
     "android": {
       "package": "com.fawran.app",
       "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#070709"
       }
     },
+    "web": {
+      "bundler": "metro",
+      "favicon": "./assets/favicon.png",
+      "name": "Fawran",
+      "shortName": "Fawran",
+      "themeColor": "#070709",
+      "backgroundColor": "#070709",
+      "display": "standalone"
+    },
     "plugins": [
       "expo-secure-store"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "aafa6796-c714-4c29-b5af-17d3f29b5363"
+      }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/aafa6796-c714-4c29-b5af-17d3f29b5363"
+    }
   }
 }
