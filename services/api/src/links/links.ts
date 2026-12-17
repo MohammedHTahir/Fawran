@@ -9,6 +9,7 @@ import { PG_POOL, systemProviderAccount } from '../db/db.module';
 import { LEDGER_PORT, LedgerPort } from '../ledger/ledger.port';
 import { PAYMENT_PROVIDER, PaymentProvider, PayMethod, ProviderModule } from '../provider/provider';
 import { getMarketByCurrency } from '../markets/market-registry';
+import { getOnchainConfig } from '../onchain/onchain.module';
 
 function escapeHtml(value: string): string {
   return value
@@ -65,11 +66,25 @@ export class LinksService {
     return { code, checkoutPath, url, amount: b.amount, currency, description: b.description ?? null, status: 'open', testOnly: true };
   }
 
-  /** Public: what a payer sees. Never exposes the merchant's account id. */
+  /** Public: what a payer sees. Never exposes the merchant's internal account id. */
   async get(code: string) {
-    const r = await this.pool.query('select l.code,l.amount,l.description,l.status,l.currency,m.display_name as merchant_name from payment_links l left join merchants m on m.id=l.merchant_id where l.code=$1', [code]);
+    const r = await this.pool.query(
+      `select l.code,l.amount,l.description,l.status,l.currency,m.display_name as merchant_name,
+              w.wallet_address as onchain_wallet_address,w.handle as onchain_handle,w.chain as onchain_chain
+       from payment_links l
+       left join merchants m on m.id=l.merchant_id
+       left join accounts a on a.id=l.merchant_account
+       left join user_onchain_wallets w on w.user_id=a.owner_id
+       where l.code=$1`,
+      [code],
+    );
     if (!r.rows[0]) throw new NotFoundException();
-    return { ...r.rows[0], amount: Number(r.rows[0].amount) };
+    const { onchain_wallet_address, onchain_handle, onchain_chain, ...base } = r.rows[0];
+    return {
+      ...base,
+      amount: Number(base.amount),
+      ...(onchain_wallet_address ? { onchain_wallet_address, onchain_handle, onchain_chain } : {}),
+    };
   }
 
   /** Public: payer without an app/account pays via the provider; funds land in the merchant's wallet. */
@@ -160,10 +175,19 @@ export class PayPageController {
     const safeCode = escapeHtml(String(link.code));
     const safeCurrency = escapeHtml(String(link.currency || 'EGP'));
     const safeAmount = escapeHtml(formatMinor(Number(link.amount)));
-    const safeMerchant = escapeHtml(String(link.merchant_name || 'Fawran Personal'));
+    const safeMerchant = escapeHtml(String(link.merchant_name || (link.onchain_handle ? `@${link.onchain_handle}` : 'Fawran Personal')));
     const safeDesc = escapeHtml(String(link.description || 'Instant payment link'));
     const isOpen = link.status === 'open';
     const statusLabel = escapeHtml(String(link.status).toUpperCase());
+    const onchainAddr = typeof link.onchain_wallet_address === 'string' ? link.onchain_wallet_address : null;
+    const onchainCfg = getOnchainConfig();
+    const safeOnchainAddr = onchainAddr ? escapeHtml(onchainAddr) : '';
+    const shortOnchainAddr = onchainAddr ? escapeHtml(`${onchainAddr.slice(0, 8)}...${onchainAddr.slice(-6)}`) : '';
+    const rampCheckoutUrl = onchainAddr && onchainCfg.rampProvider && onchainCfg.rampBaseUrl
+      ? escapeHtml(
+        `${onchainCfg.rampBaseUrl}?cryptoCurrencyCode=USDC&network=base&walletAddress=${encodeURIComponent(onchainAddr)}&fiatCurrency=USD&fiatAmount=${encodeURIComponent((Number(link.amount) / 100).toFixed(2))}`,
+      )
+      : '';
 
     const html = `<!doctype html>
 <html lang="en">
@@ -245,6 +269,12 @@ export class PayPageController {
         <div class="method" data-method="wallet"><div><strong>Mobile Wallet</strong><small>Vodafone, Orange, Etisalat Cash (test)</small></div><div class="radio"></div></div>
       </div>
       <button class="btn" id="payBtn">Pay ${safeAmount} ${safeCurrency}</button>
+      ${onchainAddr ? `<div style="margin-top:16px;padding:14px 16px;border-radius:18px;background:rgba(52,211,153,0.08);border:1px solid rgba(52,211,153,0.28);">
+        <div style="font-size:12px;font-weight:700;color:#6ee7b7;letter-spacing:.4px;margin-bottom:6px;">GLOBAL NON-CUSTODIAL USDC (${escapeHtml(onchainCfg.label.toUpperCase())})</div>
+        <div style="font-size:12px;color:#b8bcc8;word-break:break-all;margin-bottom:10px;">Direct to recipient: <code style="color:#fff">${shortOnchainAddr}</code></div>
+        <button type="button" id="copyAddrBtn" data-addr="${safeOnchainAddr}" style="width:100%;padding:11px;border-radius:999px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);color:#fff;font-size:13px;font-weight:600;cursor:pointer;">Copy Base USDC Address</button>
+        ${rampCheckoutUrl ? `<a href="${rampCheckoutUrl}" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;margin-top:8px;padding:11px;border-radius:999px;background:rgba(225,50,75,0.22);border:1px solid rgba(255,95,118,0.45);color:#fff;font-size:13px;font-weight:600;text-decoration:none;">Pay with Apple Pay / Card (via ${escapeHtml(onchainCfg.rampProvider || 'Ramp')})</a>` : ''}
+      </div>` : ''}
     </div>
     <div id="feedback" class="msg ${isOpen ? '' : 'ok'}">${isOpen ? '' : 'This payment link has already been ' + escapeHtml(String(link.status)) + '.'}</div>
     <div class="foot">Prototype checkout — simulated payment rails, no real funds charged.<br/>Ref: ${safeCode}</div>
@@ -258,6 +288,18 @@ export class PayPageController {
         selected = el.getAttribute('data-method');
       });
     });
+    const copyAddrBtn = document.getElementById('copyAddrBtn');
+    if (copyAddrBtn) {
+      copyAddrBtn.addEventListener('click', () => {
+        const addr = copyAddrBtn.getAttribute('data-addr') || '';
+        if (navigator.clipboard && addr) {
+          navigator.clipboard.writeText(addr).then(() => {
+            copyAddrBtn.textContent = 'Copied Base USDC Address ✓';
+            setTimeout(() => { copyAddrBtn.textContent = 'Copy Base USDC Address'; }, 2000);
+          });
+        }
+      });
+    }
     const btn = document.getElementById('payBtn');
     const fb = document.getElementById('feedback');
     const badge = document.getElementById('statusBadge');

@@ -35,6 +35,59 @@ export type WalletPaymentRequest = {
   direction: 'incoming' | 'outgoing'; counterparty_phone: string; expires_at: string; ledger_txn_id: string | null;
 };
 export type ReceiveCode = { code: string; deepLink: string; purpose: string };
+export type OnchainConfig = {
+  chain: 'base-sepolia' | 'base';
+  chainId: number;
+  label: string;
+  isTestnet: boolean;
+  usdcAddress: string;
+  usdcDecimals: number;
+  rpcUrl: string;
+  explorerBaseUrl: string;
+  privyAppId: string | null;
+  rampProvider: 'transak' | 'moonpay' | 'bridge' | null;
+  rampBaseUrl: string | null;
+};
+export type OnchainWallet = {
+  walletAddress: string;
+  handle: string | null;
+  chain: 'base-sepolia' | 'base';
+  provider: 'privy' | 'turnkey' | 'external';
+  currency: 'USD';
+  token: 'USDC';
+  balanceMinor: number;
+  balanceBaseUnits: string;
+  rpcAvailable: boolean;
+  explorerUrl: string;
+  createdAt: string;
+  updatedAt: string;
+};
+export type OnchainWalletResponse = { bound: boolean; config: OnchainConfig; wallet: OnchainWallet | null };
+export type OnchainTransfer = {
+  id: string;
+  txHash: string;
+  chain: string;
+  token: string;
+  direction: 'incoming' | 'outgoing';
+  fromAddress: string;
+  toAddress: string;
+  amountMinor: number;
+  amountBaseUnits: string;
+  currency: string;
+  memo: string | null;
+  status: string;
+  blockNumber: number | null;
+  explorerUrl: string;
+  createdAt: string;
+};
+export type ResolvedRecipient = {
+  found: boolean;
+  isExternal: boolean;
+  walletAddress: string;
+  handle: string | null;
+  phoneMasked: string | null;
+  chain: string;
+};
 export type ApiError = Error & { status: number };
 
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL || 'http://10.0.2.2:3000').replace(/\/$/, '');

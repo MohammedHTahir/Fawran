@@ -2,7 +2,7 @@ import React from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { AuthSession, RewardSummary, Tx } from '../api';
-import { IconArrowIn, IconArrowOut, IconBriefcase, IconSearch } from '../components/Icons';
+import { IconArrowIn, IconArrowOut, IconBriefcase, IconSearch, IconSparkle } from '../components/Icons';
 import { Copy, formatTxSubtitle, Lang, money } from '../i18n';
 import { COLORS } from '../theme';
 
@@ -241,6 +241,7 @@ export function AccountScreen(props: {
   phone: string; currency: string; sessions: AuthSession[]; busy: boolean;
   onSetLang: (l: Lang) => void;
   onOpenBusiness: () => void;
+  onOpenGlobalWallet: () => void;
   onRevokeSession: (id: string) => void;
   onLogout: () => void;
   onLogoutAll: () => void;
@@ -276,6 +277,25 @@ export function AccountScreen(props: {
           <Text style={[styles.txTitle, { textAlign: rtl ? 'right' : 'left' }]}>{w.business}</Text>
           <Text style={[styles.mutedSmall, { textAlign: rtl ? 'right' : 'left', marginTop: 2 }]}>
             {rtl ? 'إدارة المتجر، الروابط التجارية والتحليلات' : 'Merchant accounts, KYB, stores & analytics'}
+          </Text>
+        </View>
+        <Text style={styles.chevron}>›</Text>
+      </Pressable>
+
+      {/* Global Non-Custodial USD (Base USDC) Entry */}
+      <Pressable
+        onPress={props.onOpenGlobalWallet}
+        style={[styles.glassCard, { flexDirection: rtl ? 'row-reverse' : 'row', alignItems: 'center', gap: 14, borderColor: 'rgba(52,211,153,0.34)' }]}
+      >
+        <View style={[styles.txIcon, { backgroundColor: 'rgba(52,211,153,0.18)' }]}>
+          <IconSparkle size={18} color={COLORS.positive} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.txTitle, { textAlign: rtl ? 'right' : 'left' }]}>
+            {rtl ? 'محفظة الدولار العالمية (Base USDC)' : 'Global USD Wallet (Base USDC)'}
+          </Text>
+          <Text style={[styles.mutedSmall, { textAlign: rtl ? 'right' : 'left', marginTop: 2 }]}>
+            {rtl ? 'محفظة غير احتجازية، اسم @handle وتحويلات عالمية' : 'Non-custodial USDC, @handle & global checkout'}
           </Text>
         </View>
         <Text style={styles.chevron}>›</Text>

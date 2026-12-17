@@ -5,8 +5,8 @@ import * as Clipboard from 'expo-clipboard';
 import {
   api, API_URL, ApiError, AuthSession, MarketCode, MerchantAnalytics, MerchantDetails,
   MerchantInvitation, MerchantMember, MerchantStore, MerchantSummary, MyMerchantInvitation,
-  ReceiveCode, RewardSummary, setAccessTokenCache, setOnAuthExpired, Tx, WalletPaymentRequest,
-  WalletSummary,
+  OnchainTransfer, OnchainWalletResponse, ReceiveCode, ResolvedRecipient, RewardSummary,
+  setAccessTokenCache, setOnAuthExpired, Tx, WalletPaymentRequest, WalletSummary,
 } from './src/api';
 import { AuroraBackground } from './src/components/AuroraBackground';
 import { ConfirmPrompt, ConfirmSheet, FeedbackSheet, ToastBanner } from './src/components/FeedbackUI';
@@ -15,6 +15,7 @@ import { IconChart, IconHome, IconSettings, IconSparkle } from './src/components
 import { AppFeedback, classifyError } from './src/errors';
 import { Lang, makeKey, MARKETS, money, parseMoney, T, validPhone } from './src/i18n';
 import { BusinessScreen } from './src/screens/BusinessScreen';
+import { GlobalWalletScreen } from './src/screens/GlobalWalletScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { PaymentLinkScreen, ReceiptScreen, ReceiveRequestScreen, TopupModal, TransactionDetailScreen } from './src/screens/SecondaryScreens';
@@ -53,8 +54,10 @@ export default function App() {
   const [tab, setTab] = useState<'home' | 'activity' | 'rewards' | 'account'>('home');
   const [activityFilter, setActivityFilter] = useState<'all' | 'in' | 'out'>('all');
   const [activitySearch, setActivitySearch] = useState('');
-  const [page, setPage] = useState<'tabs' | 'send' | 'link' | 'request' | 'receipt' | 'transaction' | 'business'>('tabs');
+  const [page, setPage] = useState<'tabs' | 'send' | 'link' | 'request' | 'receipt' | 'transaction' | 'business' | 'global'>('tabs');
   const [selectedTx, setSelectedTx] = useState<Tx | null>(null);
+  const [onchainWallet, setOnchainWallet] = useState<OnchainWalletResponse | null>(null);
+  const [onchainTransfers, setOnchainTransfers] = useState<OnchainTransfer[]>([]);
 
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -1141,6 +1144,77 @@ export default function App() {
     );
   }
 
+  if (page === 'global') {
+    const loadGlobalWallet = async () => {
+      try {
+        const [wRes, tRes] = await Promise.all([
+          api<OnchainWalletResponse>('/onchain/wallet', token),
+          api<OnchainTransfer[]>('/onchain/transfers', token),
+        ]);
+        setOnchainWallet(wRes);
+        setOnchainTransfers(Array.isArray(tRes) ? tRes : []);
+      } catch (e) {
+        showError(e);
+      }
+    };
+    return renderShell(
+      <GlobalWalletScreen
+        lang={lang}
+        w={w}
+        rtl={rtl}
+        busy={busy}
+        data={onchainWallet}
+        transfers={onchainTransfers}
+        onBack={() => setPage('tabs')}
+        onRefresh={() => void loadGlobalWallet()}
+        onBindWallet={async (walletAddress, handle) => {
+          setBusy(true);
+          try {
+            const res = await api<OnchainWalletResponse>('/onchain/wallet/bind', token, 'POST', {
+              walletAddress,
+              handle: handle || undefined,
+              provider: 'privy',
+            });
+            setOnchainWallet(res);
+            showToast(rtl ? 'تم ربط المحفظة بنجاح' : 'Non-custodial wallet bound');
+          } catch (e) {
+            showError(e);
+          } finally {
+            setBusy(false);
+          }
+        }}
+        onResolveRecipient={async (query) => {
+          setBusy(true);
+          try {
+            return await api<ResolvedRecipient>('/directory/resolve?q=' + encodeURIComponent(query), token);
+          } catch (e) {
+            showError(e);
+            return null;
+          } finally {
+            setBusy(false);
+          }
+        }}
+        onRecordTx={async (txHash, txMemo) => {
+          setBusy(true);
+          try {
+            await api('/onchain/transfers/record', token, 'POST', {
+              txHash,
+              memo: txMemo || undefined,
+            });
+            await loadGlobalWallet();
+            showToast(rtl ? 'تم توثيق التحويل على Base' : 'Base USDC transfer verified & saved');
+          } catch (e) {
+            showError(e);
+          } finally {
+            setBusy(false);
+          }
+        }}
+        onToast={(t) => showToast(t)}
+      />,
+      0.85,
+    );
+  }
+
   return renderShell(
     <View style={{ flex: 1 }}>
       {tab === 'home' && (
@@ -1233,6 +1307,16 @@ export default function App() {
           busy={busy}
           onSetLang={(l) => void setLanguage(l)}
           onOpenBusiness={openBusiness}
+          onOpenGlobalWallet={() => {
+            setPage('global');
+            void Promise.all([
+              api<OnchainWalletResponse>('/onchain/wallet', token),
+              api<OnchainTransfer[]>('/onchain/transfers', token),
+            ]).then(([wRes, tRes]) => {
+              setOnchainWallet(wRes);
+              setOnchainTransfers(Array.isArray(tRes) ? tRes : []);
+            }).catch((e) => showError(e));
+          }}
           onRevokeSession={(id) => void revokeSession(id)}
           onLogout={() => promptLogout(false)}
           onLogoutAll={() => promptLogout(true)}

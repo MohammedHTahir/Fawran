@@ -696,6 +696,43 @@ create index wallet_payment_requests_expiry_idx
   on wallet_payment_requests(status,expires_at);
 `,
   },
+  {
+    version: 17,
+    name: 'non_custodial_onchain_wallets',
+    sql: `
+create table user_onchain_wallets (
+  user_id text primary key references users(id) on delete restrict,
+  handle text unique,
+  chain text not null default 'base-sepolia' check (chain in ('base-sepolia','base')),
+  wallet_address text not null unique,
+  provider text not null default 'privy' check (provider in ('privy','turnkey','external')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index user_onchain_wallets_address_idx on user_onchain_wallets(wallet_address);
+
+create table onchain_transfers (
+  id text primary key,
+  tx_hash text not null unique,
+  chain text not null check (chain in ('base-sepolia','base')),
+  token text not null default 'USDC',
+  from_user_id text references users(id) on delete restrict,
+  to_user_id text references users(id) on delete restrict,
+  from_address text not null,
+  to_address text not null,
+  amount_base_units bigint not null check (amount_base_units > 0),
+  amount_minor bigint not null check (amount_minor > 0),
+  currency text not null default 'USD',
+  memo text,
+  status text not null default 'confirmed' check (status in ('pending','confirmed','failed')),
+  block_number bigint,
+  verified_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+create index onchain_transfers_from_idx on onchain_transfers(from_user_id, created_at desc);
+create index onchain_transfers_to_idx on onchain_transfers(to_user_id, created_at desc);
+`,
+  },
 ] as const;
 
 /** Run as an explicit deployment step, never during API startup. */

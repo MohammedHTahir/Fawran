@@ -11,6 +11,7 @@ import { MerchantModule } from './merchants/merchants.module';
 import { SettlementModule } from './settlement/settlement.module';
 import { OperationsModule } from './operations/operations.module';
 import { FxModule } from './fx/fx.module';
+import { OnchainModule } from './onchain/onchain.module';
 
-@Module({ imports: [DbModule, LedgerModule, AuthModule, WalletModule, LinksModule, HealthModule, PaymentsModule, RewardsModule, MerchantModule, SettlementModule, OperationsModule, FxModule] })
+@Module({ imports: [DbModule, LedgerModule, AuthModule, WalletModule, LinksModule, HealthModule, PaymentsModule, RewardsModule, MerchantModule, SettlementModule, OperationsModule, FxModule, OnchainModule] })
 export class AppModule {}
