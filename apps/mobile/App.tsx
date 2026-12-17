@@ -21,6 +21,7 @@ import { LoginScreen } from './src/screens/LoginScreen';
 import { PaymentLinkScreen, ReceiptScreen, ReceiveRequestScreen, TopupModal, TransactionDetailScreen } from './src/screens/SecondaryScreens';
 import { SendScreen } from './src/screens/SendScreen';
 import { AccountScreen, ActivityScreen, RewardsScreen } from './src/screens/TabsScreens';
+import { installAudioUnlock, playCoinReceivedSound, playCoinSentSound } from './src/sound';
 import { COLORS } from './src/theme';
 
 const TOP_INSET = Platform.OS === 'web' ? 18 : Platform.OS === 'android' ? (StatusBar.currentHeight ?? 28) + 6 : 52;
@@ -58,6 +59,8 @@ export default function App() {
   const [selectedTx, setSelectedTx] = useState<Tx | null>(null);
   const [onchainWallet, setOnchainWallet] = useState<OnchainWalletResponse | null>(null);
   const [onchainTransfers, setOnchainTransfers] = useState<OnchainTransfer[]>([]);
+  const lastBalanceRef = useRef<{ currency: string; amount: number } | null>(null);
+  const lastOnchainBalanceRef = useRef<{ address: string; amount: number } | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -196,6 +199,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    installAudioUnlock();
     (async () => {
       const [l, t, p, cc, cur, defaultCur] = await Promise.all([
         SecureStore.getItemAsync('fawran.lang'),
@@ -234,6 +238,7 @@ export default function App() {
         api<WalletPaymentRequest[]>('/wallet/requests', token),
       ]);
       setBalance(a.balance);
+      lastBalanceRef.current = { currency, amount: a.balance };
       setTx(b);
       setSessions(s);
       setWallets(ws);
@@ -257,6 +262,88 @@ export default function App() {
   useEffect(() => {
     if (token) void refresh();
   }, [token, currency]);
+
+  // Silent live polling for incoming/outgoing fiat & Base USDC balance changes + coin sound
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    const intervalMs = page === 'global' ? 5_000 : 8_000;
+
+    const pollBalances = async () => {
+      if (cancelled) return;
+      if (Platform.OS === 'web' && typeof document !== 'undefined' && document.hidden) return;
+      try {
+        // 1. Poll primary fiat wallet balance
+        const a = await api<{ balance: number }>('/wallet?currency=' + encodeURIComponent(currency), token);
+        if (cancelled) return;
+        const prev = lastBalanceRef.current;
+        if (prev && prev.currency === currency && a.balance !== prev.amount) {
+          const delta = a.balance - prev.amount;
+          setBalance(a.balance);
+          lastBalanceRef.current = { currency, amount: a.balance };
+          if (delta > 0) {
+            playCoinReceivedSound();
+            showToast(
+              rtl ? `تم استلام +${money(delta)} ${currency}` : `Received +${money(delta)} ${currency}`,
+              'success',
+            );
+          }
+          // Refresh transactions & wallets silently
+          const [b, ws] = await Promise.all([
+            api<Tx[]>('/transactions?currency=' + encodeURIComponent(currency), token),
+            api<WalletSummary[]>('/wallets', token),
+          ]);
+          if (!cancelled) {
+            setTx(b);
+            setWallets(ws);
+          }
+        } else if (!prev || prev.currency !== currency) {
+          lastBalanceRef.current = { currency, amount: a.balance };
+        }
+
+        // 2. Poll non-custodial Base USDC balance (when on Global screen or already bound)
+        if (page === 'global' || onchainWallet?.bound) {
+          const ow = await api<OnchainWalletResponse>('/onchain/wallet', token);
+          if (cancelled) return;
+          setOnchainWallet(ow);
+          if (ow.bound && ow.wallet && ow.wallet.rpcAvailable) {
+            const addr = ow.wallet.walletAddress.toLowerCase();
+            const nextBal = ow.wallet.balanceMinor;
+            const prevOn = lastOnchainBalanceRef.current;
+            if (prevOn && prevOn.address === addr && nextBal !== prevOn.amount) {
+              const delta = nextBal - prevOn.amount;
+              lastOnchainBalanceRef.current = { address: addr, amount: nextBal };
+              if (delta > 0) {
+                playCoinReceivedSound();
+                showToast(
+                  rtl ? `تم استلام +$${money(delta)} دولار على Base` : `Received +$${money(delta)} USD on Base!`,
+                  'success',
+                );
+              } else {
+                playCoinSentSound();
+                showToast(
+                  rtl ? `تم خصم -$${money(Math.abs(delta))} دولار على Base` : `Sent $${money(Math.abs(delta))} USD on Base`,
+                  'info',
+                );
+              }
+              const tr = await api<OnchainTransfer[]>('/onchain/transfers', token);
+              if (!cancelled && Array.isArray(tr)) setOnchainTransfers(tr);
+            } else if (!prevOn || prevOn.address !== addr) {
+              lastOnchainBalanceRef.current = { address: addr, amount: nextBal };
+            }
+          }
+        }
+      } catch {
+        // Silent background poll — never interrupt UI on transient network blips
+      }
+    };
+
+    const id = setInterval(() => void pollBalances(), intervalMs);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [token, currency, page, onchainWallet?.bound, rtl]);
 
   const handlePayDeepLink = async (url: string) => {
     try {
@@ -423,6 +510,7 @@ export default function App() {
       setAmount('');
       topupAttempt.current = null;
       await refresh();
+      playCoinReceivedSound();
       showToast(rtl ? `تم إضافة ${money(n)} EGP إلى محفظتك` : `Added ${money(n)} EGP to your wallet`, 'success');
     } catch (e) {
       setTopup(false);
@@ -445,6 +533,7 @@ export default function App() {
       setTo('');
       setNote('');
       transferAttempt.current = null;
+      playCoinSentSound();
       await refresh();
     } catch (e) {
       showError(e, { attemptedAmount: n, onRetry: () => void executeTransfer(n) });
@@ -1191,6 +1280,12 @@ export default function App() {
               handle: handle || undefined,
             });
             setOnchainWallet(res);
+            if (res.bound && res.wallet && res.wallet.rpcAvailable) {
+              lastOnchainBalanceRef.current = {
+                address: res.wallet.walletAddress.toLowerCase(),
+                amount: res.wallet.balanceMinor,
+              };
+            }
             showToast(rtl ? 'تم تفعيل محفظة Privy العالمية!' : 'Privy Base wallet synced!');
           } catch (e) {
             showError(e);
@@ -1341,6 +1436,12 @@ export default function App() {
               api<OnchainTransfer[]>('/onchain/transfers', token),
             ]).then(([wRes, tRes]) => {
               setOnchainWallet(wRes);
+              if (wRes.bound && wRes.wallet && wRes.wallet.rpcAvailable) {
+                lastOnchainBalanceRef.current = {
+                  address: wRes.wallet.walletAddress.toLowerCase(),
+                  amount: wRes.wallet.balanceMinor,
+                };
+              }
               setOnchainTransfers(Array.isArray(tRes) ? tRes : []);
             }).catch((e) => showError(e));
           }}

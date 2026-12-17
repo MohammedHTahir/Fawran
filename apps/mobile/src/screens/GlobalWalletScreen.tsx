@@ -5,6 +5,7 @@ import { OnchainTransfer, OnchainWalletResponse, ResolvedRecipient } from '../ap
 import { IconArrowIn, IconArrowOut, IconBack, IconLink, IconSparkle } from '../components/Icons';
 import { Copy, Lang, money, parseMoney } from '../i18n';
 import { useFawranPrivy } from '../privy/PrivyBridge';
+import { playCoinReceivedSound, playCoinSentSound } from '../sound';
 import { COLORS } from '../theme';
 
 export interface PreparedUsdcTx {
@@ -101,10 +102,12 @@ export function GlobalWalletScreen(props: GlobalWalletScreenProps) {
         data: prepared.data,
         chainId: prepared.chainId,
       });
+      playCoinSentSound();
       props.onToast(rtl ? 'تم الإرسال على Base! جاري تأكيد الإيصال...' : 'Sent on Base! Recording verified receipt...');
-      // Brief pause for Base Sepolia 2s block finality before verifying receipt
+      // Wait for Base Sepolia 2s block finality, verify receipt, and refresh live balance
       await new Promise((r) => setTimeout(r, 3200));
       await props.onRecordTx(txHash, sendMemoInput.trim());
+      props.onRefresh();
       setSendAmtInput('');
       setSendMemoInput('');
     } catch (e) {
@@ -130,7 +133,7 @@ export function GlobalWalletScreen(props: GlobalWalletScreenProps) {
           </Text>
         </View>
         <Pressable accessibilityRole="button" onPress={props.onRefresh} style={styles.pillBtn}>
-          <Text style={styles.pillBtnText}>{rtl ? 'تحديث' : 'Refresh'}</Text>
+          <Text style={styles.pillBtnText}>{rtl ? 'مباشر ↻' : 'Live ↻'}</Text>
         </Pressable>
       </View>
 

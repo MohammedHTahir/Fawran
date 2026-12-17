@@ -3,7 +3,9 @@ import { PrivyProvider, usePrivy, useSendTransaction, useWallets } from '@privy-
 import type { FawranPrivyContextValue, SendPreparedTxInput } from './PrivyBridge';
 
 const PRIVY_APP_ID = (process.env.EXPO_PUBLIC_PRIVY_APP_ID ?? '').trim();
-const PRIVY_CLIENT_ID = (process.env.EXPO_PUBLIC_PRIVY_CLIENT_ID ?? '').trim() || undefined;
+// Only pass an explicit Web Client ID on browser builds (never a Mobile/Native Client ID,
+// which forces nativeAppID checks and sets allowed_domains to ["disallowed"]).
+const PRIVY_WEB_CLIENT_ID = (process.env.EXPO_PUBLIC_PRIVY_WEB_CLIENT_ID ?? '').trim() || undefined;
 
 const BASE_SEPOLIA_CHAIN = {
   id: 84532,
@@ -122,7 +124,7 @@ export function FawranPrivyProvider({ children }: { children: React.ReactNode })
   return (
     <PrivyProvider
       appId={PRIVY_APP_ID}
-      clientId={PRIVY_CLIENT_ID}
+      clientId={PRIVY_WEB_CLIENT_ID}
       config={{
         appearance: {
           theme: 'dark',
