@@ -17,6 +17,7 @@
     "build:pwa": "expo export --platform web --output-dir web-dist && node scripts/finalize-pwa.js"
   },
   "dependencies": {
+    "@privy-io/react-auth": "^3.53.1",
     "expo": "~58.0.24",
     "expo-clipboard": "~58.0.0",
     "expo-secure-store": "~58.0.0",

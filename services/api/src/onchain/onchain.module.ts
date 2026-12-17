@@ -12,10 +12,12 @@ import {
   Post,
   Query,
   ServiceUnavailableException,
+  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
-import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
-import { randomUUID } from 'crypto';
+import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { createPublicKey, randomUUID } from 'crypto';
+import * as jwt from 'jsonwebtoken';
 import { Pool } from 'pg';
 import { AuthGuard, AuthModule, AuthUser, CurrentUser, normalizePhone } from '../auth/auth';
 import { PG_POOL } from '../db/db.module';
@@ -32,11 +34,13 @@ export interface OnchainNetworkConfig {
   rpcUrl: string;
   explorerBaseUrl: string;
   privyAppId: string | null;
+  privyConfigured: boolean;
   rampProvider: 'transak' | 'moonpay' | 'bridge' | null;
   rampBaseUrl: string | null;
 }
 
 const ERC20_BALANCE_OF_SELECTOR = '0x70a08231';
+const ERC20_TRANSFER_SELECTOR = '0xa9059cbb';
 const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TX_HASH_RE = /^0x[a-fA-F0-9]{64}$/;
@@ -55,6 +59,8 @@ export function getOnchainConfig(): OnchainNetworkConfig {
       : rampProvider === 'bridge'
         ? 'https://api.bridge.xyz'
         : null;
+  const privyAppId = (process.env.PRIVY_APP_ID ?? '').trim() || null;
+  const privySecret = (process.env.PRIVY_APP_SECRET ?? '').trim() || null;
 
   return {
     chain,
@@ -70,7 +76,8 @@ export function getOnchainConfig(): OnchainNetworkConfig {
       ? 'https://mainnet.base.org'
       : 'https://sepolia.base.org')).trim(),
     explorerBaseUrl: isMainnet ? 'https://basescan.org' : 'https://sepolia.basescan.org',
-    privyAppId: (process.env.PRIVY_APP_ID ?? '').trim() || null,
+    privyAppId,
+    privyConfigured: Boolean(privyAppId && privySecret),
     rampProvider,
     rampBaseUrl: (process.env.ONCHAIN_RAMP_BASE_URL ?? '').trim() || defaultRampUrl,
   };
@@ -79,6 +86,11 @@ export function getOnchainConfig(): OnchainNetworkConfig {
 export const ONCHAIN_RPC = 'ONCHAIN_RPC';
 export interface OnchainRpcPort {
   call(method: string, params: unknown[]): Promise<any>;
+}
+
+export const PRIVY_VERIFIER = 'PRIVY_VERIFIER';
+export interface PrivyVerifierPort {
+  verifyAndGetEmbeddedWallet(accessToken: string): Promise<{ privyUserId: string; walletAddress: string }>;
 }
 
 class JsonRpcClient implements OnchainRpcPort {
@@ -106,6 +118,88 @@ class JsonRpcClient implements OnchainRpcPort {
   }
 }
 
+class LivePrivyVerifier implements PrivyVerifierPort {
+  private jwksCache: { appId: string; keys: any[]; expiresAt: number } | null = null;
+
+  private credentials() {
+    const appId = (process.env.PRIVY_APP_ID ?? '').trim();
+    const appSecret = (process.env.PRIVY_APP_SECRET ?? '').trim();
+    if (!appId || !appSecret) {
+      throw new ServiceUnavailableException('Privy server credentials are not configured (set PRIVY_APP_ID and PRIVY_APP_SECRET)');
+    }
+    return { appId, appSecret };
+  }
+
+  private async getJwks(appId: string): Promise<any[]> {
+    const now = Date.now();
+    if (this.jwksCache && this.jwksCache.appId === appId && this.jwksCache.expiresAt > now) {
+      return this.jwksCache.keys;
+    }
+    const res = await fetch(`https://auth.privy.io/api/v1/apps/${encodeURIComponent(appId)}/jwks.json`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new ServiceUnavailableException(`Failed to fetch Privy JWKS (HTTP ${res.status})`);
+    const body = (await res.json()) as { keys?: any[] };
+    const keys = Array.isArray(body.keys) ? body.keys : [];
+    if (!keys.length) throw new ServiceUnavailableException('Privy JWKS returned no signing keys');
+    this.jwksCache = { appId, keys, expiresAt: now + 3_600_000 };
+    return keys;
+  }
+
+  async verifyAndGetEmbeddedWallet(accessToken: string): Promise<{ privyUserId: string; walletAddress: string }> {
+    const { appId, appSecret } = this.credentials();
+    const decoded = jwt.decode(accessToken, { complete: true }) as { header?: { kid?: string } } | null;
+    const kid = decoded?.header?.kid;
+    const keys = await this.getJwks(appId);
+    const jwk = (kid ? keys.find((k) => k.kid === kid) : null) ?? keys[0];
+    if (!jwk) throw new UnauthorizedException('Unable to match Privy signing key');
+
+    let privyUserId: string;
+    try {
+      const publicKey = createPublicKey({ key: jwk, format: 'jwk' });
+      const verified = jwt.verify(accessToken, publicKey, {
+        algorithms: ['ES256'],
+        issuer: 'privy.io',
+        audience: appId,
+      });
+      if (!verified || typeof verified !== 'object' || typeof verified.sub !== 'string') {
+        throw new Error('Malformed claims');
+      }
+      privyUserId = verified.sub;
+    } catch {
+      throw new UnauthorizedException('Invalid or expired Privy access token');
+    }
+
+    const basic = Buffer.from(`${appId}:${appSecret}`).toString('base64');
+    const userRes = await fetch(`https://auth.privy.io/api/v1/users/${encodeURIComponent(privyUserId)}`, {
+      headers: {
+        Authorization: `Basic ${basic}`,
+        'privy-app-id': appId,
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!userRes.ok) {
+      throw new ServiceUnavailableException(`Privy user lookup failed (HTTP ${userRes.status})`);
+    }
+    const user = (await userRes.json()) as { linked_accounts?: any[] };
+    const linked = Array.isArray(user?.linked_accounts) ? user.linked_accounts : [];
+    const evmWallets = linked.filter(
+      (a: any) => a?.type === 'wallet' && (a?.chain_type === 'ethereum' || !a?.chain_type) && typeof a?.address === 'string' && EVM_ADDRESS_RE.test(a.address),
+    );
+    const preferred =
+      evmWallets.find((w: any) => w.wallet_client_type === 'privy' || w.connector_type === 'embedded') ??
+      evmWallets[0];
+
+    if (!preferred?.address) {
+      throw new BadRequestException('No embedded EVM wallet found on your Privy account yet — create one in-app and retry');
+    }
+    return {
+      privyUserId,
+      walletAddress: String(preferred.address).toLowerCase(),
+    };
+  }
+}
+
 class BindWalletDto {
   @IsString()
   @Matches(EVM_ADDRESS_RE, { message: 'Invalid EVM wallet address (expected 0x followed by 40 hex characters)' })
@@ -118,6 +212,27 @@ class BindWalletDto {
   @IsOptional()
   @IsIn(['privy', 'turnkey', 'external'])
   provider?: 'privy' | 'turnkey' | 'external';
+}
+
+class PrivySyncDto {
+  @IsString()
+  @MinLength(16)
+  privyAccessToken: string;
+
+  @IsOptional()
+  @IsString()
+  handle?: string;
+}
+
+class PrepareUsdcTransferDto {
+  @IsString()
+  @MinLength(2)
+  recipient: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(10_000_000)
+  amountMinor: number;
 }
 
 class RecordTransferDto {
@@ -140,10 +255,6 @@ function normalizeHandle(raw?: string): string | null {
   return cleaned;
 }
 
-function padAddressTopic(addr: string): string {
-  return '0x' + addr.toLowerCase().replace(/^0x/, '').padStart(64, '0');
-}
-
 function unpadTopicAddress(topic: string): string {
   const hex = topic.toLowerCase().replace(/^0x/, '');
   return '0x' + hex.slice(-40);
@@ -163,11 +274,19 @@ function usdcBaseUnitsToCents(baseUnits: bigint): number {
   return Number(cents);
 }
 
+/** Encode ERC-20 transfer(address to, uint256 value) calldata without external dependencies. */
+export function encodeErc20Transfer(toAddress: string, baseUnits: bigint): string {
+  const cleanTo = toAddress.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+  const amountHex = baseUnits.toString(16).padStart(64, '0');
+  return `${ERC20_TRANSFER_SELECTOR}${cleanTo}${amountHex}`;
+}
+
 @Injectable()
 export class OnchainService {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
     @Optional() @Inject(ONCHAIN_RPC) private readonly rpc: OnchainRpcPort = new JsonRpcClient(),
+    @Optional() @Inject(PRIVY_VERIFIER) private readonly privy: PrivyVerifierPort = new LivePrivyVerifier(),
   ) {}
 
   config(): OnchainNetworkConfig {
@@ -269,12 +388,25 @@ export class OnchainService {
     return this.getWallet(u);
   }
 
+  /** Cryptographically verifies a Privy access token and binds the user's real embedded Base wallet. */
+  async syncPrivyWallet(u: AuthUser, body: PrivySyncDto) {
+    const verified = await this.privy.verifyAndGetEmbeddedWallet(body.privyAccessToken.trim());
+    const result = await this.bindWallet(u, {
+      walletAddress: verified.walletAddress,
+      handle: body.handle,
+      provider: 'privy',
+    });
+    return {
+      ...result,
+      privyUserId: verified.privyUserId,
+    };
+  }
+
   async resolveRecipient(u: AuthUser, rawQuery: string) {
     const q = (rawQuery ?? '').trim();
     if (!q) throw new BadRequestException('Recipient query is required');
     const cfg = getOnchainConfig();
 
-    // Direct 0x EVM address lookup
     if (EVM_ADDRESS_RE.test(q)) {
       const addr = q.toLowerCase();
       const row = (await this.pool.query(
@@ -293,7 +425,6 @@ export class OnchainService {
       };
     }
 
-    // @handle lookup
     if (q.startsWith('@') || /^[a-zA-Z][a-zA-Z0-9_]{2,23}$/.test(q)) {
       const handle = normalizeHandle(q);
       const row = (await this.pool.query(
@@ -313,7 +444,6 @@ export class OnchainService {
       };
     }
 
-    // Phone lookup (tries caller's market first, then other supported markets)
     const marketsToTry = [u.countryCode ?? 'EG', 'EG', 'AE', 'SA', 'GB', 'US'];
     const normalizedCandidates = new Set<string>();
     for (const m of marketsToTry) {
@@ -349,6 +479,35 @@ export class OnchainService {
       }
     }
     throw new NotFoundException('No Fawran recipient found for this phone number');
+  }
+
+  /** Builds unsigned ERC-20 Circle USDC transfer calldata for client-side non-custodial signing. */
+  async prepareTransfer(u: AuthUser, body: PrepareUsdcTransferDto) {
+    const cfg = getOnchainConfig();
+    const target = await this.resolveRecipient(u, body.recipient);
+    const mine = (await this.pool.query(
+      'select wallet_address from user_onchain_wallets where user_id=$1',
+      [u.id],
+    )).rows[0];
+    if (mine && String(mine.wallet_address).toLowerCase() === target.walletAddress.toLowerCase()) {
+      throw new BadRequestException('Cannot send USDC to your own wallet address');
+    }
+    const baseUnits = BigInt(body.amountMinor) * 10_000n; // 2-decimal cents -> 6-decimal USDC
+    const data = encodeErc20Transfer(target.walletAddress, baseUnits);
+    return {
+      chain: cfg.chain,
+      chainId: cfg.chainId,
+      token: 'USDC',
+      currency: 'USD',
+      to: cfg.usdcAddress,
+      data,
+      value: '0x0',
+      recipientAddress: target.walletAddress,
+      recipientHandle: target.handle,
+      recipientPhoneMasked: target.phoneMasked,
+      amountMinor: body.amountMinor,
+      amountBaseUnits: baseUnits.toString(),
+    };
   }
 
   async recordVerifiedTransfer(u: AuthUser, body: RecordTransferDto) {
@@ -495,9 +654,21 @@ export class OnchainController {
   }
 
   @UseGuards(AuthGuard)
+  @Post('onchain/privy/sync')
+  privySync(@CurrentUser() u: AuthUser, @Body() body: PrivySyncDto) {
+    return this.onchain.syncPrivyWallet(u, body);
+  }
+
+  @UseGuards(AuthGuard)
   @Get('directory/resolve')
   resolve(@CurrentUser() u: AuthUser, @Query('q') q: string) {
     return this.onchain.resolveRecipient(u, q);
+  }
+
+  @UseGuards(AuthGuard)
+  @Post('onchain/transfers/prepare')
+  prepare(@CurrentUser() u: AuthUser, @Body() body: PrepareUsdcTransferDto) {
+    return this.onchain.prepareTransfer(u, body);
   }
 
   @UseGuards(AuthGuard)
@@ -516,7 +687,11 @@ export class OnchainController {
 @Module({
   imports: [AuthModule],
   controllers: [OnchainController],
-  providers: [OnchainService, { provide: ONCHAIN_RPC, useClass: JsonRpcClient }],
+  providers: [
+    OnchainService,
+    { provide: ONCHAIN_RPC, useClass: JsonRpcClient },
+    { provide: PRIVY_VERIFIER, useClass: LivePrivyVerifier },
+  ],
   exports: [OnchainService],
 })
 export class OnchainModule {}

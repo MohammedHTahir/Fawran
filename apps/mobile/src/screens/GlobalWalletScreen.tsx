@@ -1,10 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { OnchainTransfer, OnchainWalletResponse, ResolvedRecipient } from '../api';
 import { IconArrowIn, IconArrowOut, IconBack, IconLink, IconSparkle } from '../components/Icons';
-import { Copy, Lang, money } from '../i18n';
+import { Copy, Lang, money, parseMoney } from '../i18n';
+import { useFawranPrivy } from '../privy/PrivyBridge';
 import { COLORS } from '../theme';
+
+export interface PreparedUsdcTx {
+  chain: string;
+  chainId: number;
+  to: string;
+  data: string;
+  recipientAddress: string;
+  recipientHandle: string | null;
+  amountMinor: number;
+}
 
 interface GlobalWalletScreenProps {
   lang: Lang;
@@ -16,30 +27,92 @@ interface GlobalWalletScreenProps {
   onBack: () => void;
   onRefresh: () => void;
   onBindWallet: (walletAddress: string, handle: string) => Promise<void>;
+  onSyncPrivy: (privyAccessToken: string, handle: string) => Promise<void>;
   onResolveRecipient: (query: string) => Promise<ResolvedRecipient | null>;
+  onPrepareUsdcSend: (recipient: string, amountMinor: number) => Promise<PreparedUsdcTx | null>;
   onRecordTx: (txHash: string, memo: string) => Promise<void>;
   onToast: (msg: string) => void;
+  onErrorMsg: (msg: string) => void;
 }
 
 export function GlobalWalletScreen(props: GlobalWalletScreenProps) {
   const { rtl, busy, data, transfers } = props;
+  const privy = useFawranPrivy();
   const cfg = data?.config;
   const wallet = data?.wallet;
 
   const [addrInput, setAddrInput] = useState(wallet?.walletAddress ?? '');
   const [handleInput, setHandleInput] = useState(wallet?.handle?.replace(/^@/, '') ?? '');
+  const [sendToInput, setSendToInput] = useState('');
+  const [sendAmtInput, setSendAmtInput] = useState('');
+  const [sendMemoInput, setSendMemoInput] = useState('');
+  const [sendingUsdc, setSendingUsdc] = useState(false);
+
   const [lookupInput, setLookupInput] = useState('');
   const [resolved, setResolved] = useState<ResolvedRecipient | null>(null);
   const [txHashInput, setTxHashInput] = useState('');
   const [txMemoInput, setTxMemoInput] = useState('');
-  const [editing, setEditing] = useState(!wallet);
+  const [showManualBind, setShowManualBind] = useState(false);
+  const [autoSyncedAddr, setAutoSyncedAddr] = useState<string | null>(null);
 
   const shortAddr = (a: string) => (a.length > 14 ? `${a.slice(0, 8)}...${a.slice(-6)}` : a);
+
+  // Automatically sync verified Privy embedded wallet to backend once connected
+  useEffect(() => {
+    if (!privy.available || !privy.authenticated || !privy.embeddedAddress) return;
+    if (wallet?.walletAddress?.toLowerCase() === privy.embeddedAddress.toLowerCase()) return;
+    if (autoSyncedAddr === privy.embeddedAddress) return;
+    setAutoSyncedAddr(privy.embeddedAddress);
+    void (async () => {
+      try {
+        const jwt = await privy.getPrivyAccessToken();
+        if (jwt) await props.onSyncPrivy(jwt, handleInput.trim());
+      } catch {
+        // User can retry via the Sync button
+      }
+    })();
+  }, [privy.available, privy.authenticated, privy.embeddedAddress, wallet?.walletAddress]);
 
   const rampUrl =
     wallet && cfg?.rampProvider && cfg?.rampBaseUrl
       ? `${cfg.rampBaseUrl}?cryptoCurrencyCode=USDC&network=base&walletAddress=${encodeURIComponent(wallet.walletAddress)}&fiatCurrency=USD&fiatAmount=100`
       : null;
+
+  const handleSendUsdc = async () => {
+    const cents = parseMoney(sendAmtInput);
+    if (!cents || cents <= 0) {
+      props.onErrorMsg(rtl ? 'أدخل مبلغاً صحيحاً بالدولار' : 'Enter a valid USD amount (e.g. 5.00)');
+      return;
+    }
+    if (!sendToInput.trim()) {
+      props.onErrorMsg(rtl ? 'أدخل @handle أو رقم الهاتف أو عنوان 0x' : 'Enter a recipient @handle, phone, or 0x address');
+      return;
+    }
+    if (!privy.available || !privy.authenticated) {
+      props.onErrorMsg(rtl ? 'اربط محفظة Privy أولاً للتوقيع' : 'Connect your Privy embedded wallet first to sign and send USDC');
+      return;
+    }
+    setSendingUsdc(true);
+    try {
+      const prepared = await props.onPrepareUsdcSend(sendToInput.trim(), cents);
+      if (!prepared) return;
+      const txHash = await privy.sendPreparedUsdcTx({
+        to: prepared.to,
+        data: prepared.data,
+        chainId: prepared.chainId,
+      });
+      props.onToast(rtl ? 'تم الإرسال على Base! جاري تأكيد الإيصال...' : 'Sent on Base! Recording verified receipt...');
+      // Brief pause for Base Sepolia 2s block finality before verifying receipt
+      await new Promise((r) => setTimeout(r, 3200));
+      await props.onRecordTx(txHash, sendMemoInput.trim());
+      setSendAmtInput('');
+      setSendMemoInput('');
+    } catch (e) {
+      props.onErrorMsg(e instanceof Error ? e.message : 'Unable to send Base USDC transfer');
+    } finally {
+      setSendingUsdc(false);
+    }
+  };
 
   return (
     <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
@@ -70,7 +143,9 @@ export function GlobalWalletScreen(props: GlobalWalletScreenProps) {
               {cfg?.isTestnet ? 'BASE SEPOLIA TESTNET' : 'BASE MAINNET'}
             </Text>
           </View>
-          <Text style={styles.custodyTag}>{rtl ? 'غير احتجازية' : 'SELF-CUSTODY'}</Text>
+          <Text style={styles.custodyTag}>
+            {privy.authenticated ? 'PRIVY CONNECTED' : rtl ? 'غير احتجازية' : 'SELF-CUSTODY'}
+          </Text>
         </View>
 
         {wallet ? (
@@ -99,7 +174,7 @@ export function GlobalWalletScreen(props: GlobalWalletScreenProps) {
               </Pressable>
             </View>
 
-            <View style={[styles.btnPair, { marginTop: 8 }]}>
+            <View style={[styles.btnPair, { marginTop: 6 }]}>
               {cfg?.isTestnet ? (
                 <Pressable
                   onPress={() => void Linking.openURL('https://faucet.circle.com/')}
@@ -113,35 +188,114 @@ export function GlobalWalletScreen(props: GlobalWalletScreenProps) {
                   onPress={() => void Linking.openURL(rampUrl)}
                   style={[styles.rubyBtn, { flex: 1 }]}
                 >
-                  <Text style={styles.rubyBtnText}>{rtl ? 'شحن بالبطاقة / Apple Pay' : 'Add USD via Card / Apple Pay'}</Text>
+                  <Text style={styles.rubyBtnText}>{rtl ? 'شحن بالبطاقة / Apple Pay' : 'Card / Apple Pay'}</Text>
                 </Pressable>
               ) : null}
             </View>
-
-            <Pressable onPress={() => { setAddrInput(wallet.walletAddress); setHandleInput(wallet.handle?.replace(/^@/, '') ?? ''); setEditing((v) => !v); }} style={{ marginTop: 10, alignSelf: 'center' }}>
-              <Text style={styles.linkText}>
-                {editing ? (rtl ? 'إخفاء التعديل' : 'Hide wallet settings') : (rtl ? 'تعديل العنوان أو الاسم @handle' : 'Update wallet address / @handle')}
-              </Text>
-            </Pressable>
           </>
         ) : (
           <Text style={styles.mutedBody}>
             {rtl
-              ? 'اربط عنوان محفظتك غير الاحتجازية على شبكة Base لاستقبال وإرسال الدولار (USDC) عالمياً وتفعيل روابط الدفع الدولية.'
-              : 'Bind your non-custodial Base wallet address and @handle to receive global USD (USDC) transfers and activate international payment link checkouts.'}
+              ? 'فعّل محفظتك غير الاحتجازية عبر Privy بنقرة واحدة لاستقبال وإرسال الدولار (USDC) على شبكة Base فوراً.'
+              : 'Activate your non-custodial Privy embedded wallet in 1 tap to send & receive global USD (Circle USDC on Base) with zero seed phrases.'}
           </Text>
         )}
+
+        {/* 1-Tap Privy Embedded Wallet Connect / Sync */}
+        {privy.available && (
+          <View style={{ gap: 8, marginTop: 6 }}>
+            {!privy.authenticated ? (
+              <Pressable
+                disabled={!privy.ready || busy}
+                onPress={() => void privy.loginAndSync().catch((e) => props.onErrorMsg(e instanceof Error ? e.message : 'Privy login error'))}
+                style={styles.whiteBtn}
+              >
+                <Text style={styles.whiteBtnText}>
+                  {!privy.ready ? 'Initializing Privy...' : rtl ? 'تفعيل محفظة Privy بنقرة واحدة' : 'Connect Privy Embedded Wallet'}
+                </Text>
+              </Pressable>
+            ) : (
+              <View style={styles.btnPair}>
+                <Pressable
+                  disabled={busy}
+                  onPress={async () => {
+                    const jwt = await privy.getPrivyAccessToken();
+                    if (jwt) await props.onSyncPrivy(jwt, handleInput.trim());
+                  }}
+                  style={[styles.ghostBtn, { flex: 1, borderColor: 'rgba(52,211,153,0.4)' }]}
+                >
+                  <Text style={[styles.ghostBtnText, { color: COLORS.positive }]}>
+                    {rtl ? 'مزامنة محفظة Privy' : 'Sync Privy Wallet'}
+                  </Text>
+                </Pressable>
+                <Pressable onPress={() => void privy.logoutPrivy()} style={styles.pillBtn}>
+                  <Text style={styles.pillBtnText}>{rtl ? 'فصل' : 'Disconnect'}</Text>
+                </Pressable>
+              </View>
+            )}
+          </View>
+        )}
+
+        <Pressable onPress={() => { setAddrInput(wallet?.walletAddress ?? privy.embeddedAddress ?? ''); setHandleInput(wallet?.handle?.replace(/^@/, '') ?? ''); setShowManualBind((v) => !v); }} style={{ marginTop: 6, alignSelf: 'center' }}>
+          <Text style={styles.linkText}>
+            {showManualBind ? (rtl ? 'إخفاء الإعدادات' : 'Hide @handle / manual settings') : (rtl ? 'تعيين @handle أو عنوان يدوي' : 'Set @handle or link external address')}
+          </Text>
+        </Pressable>
       </View>
 
-      {/* Bind / Update Wallet Form */}
-      {(!wallet || editing) && (
+      {/* 1-Tap Send Global USD (Base USDC) */}
+      {wallet && (
         <View style={styles.glassCard}>
-          <Text style={styles.cardHeading}>{wallet ? (rtl ? 'تحديث المحفظة' : 'Update Non-Custodial Wallet') : (rtl ? 'تفعيل محفظة الدولار العالمية' : 'Activate Global USD Wallet')}</Text>
+          <Text style={styles.cardHeading}>{rtl ? 'إرسال دولار عالمي (USDC)' : 'Send Global USD (Base USDC)'}</Text>
           <Text style={styles.mutedSmall}>
-            {cfg?.privyAppId
-              ? 'Privy embedded wallet configured.'
-              : 'Connect any Base / Privy / Smart Wallet 0x address (Fawran never stores private keys).'}
+            {rtl ? 'أرسل إلى أي @handle أو رقم هاتف أو عنوان Base 0x بتوقيع محفظتك مباشرة.' : 'Send to any Fawran @handle, phone number, or Base 0x address — signed directly on your device.'}
           </Text>
+          <TextInput
+            value={sendToInput}
+            onChangeText={setSendToInput}
+            placeholder="@handle, 010..., or 0x..."
+            placeholderTextColor={COLORS.textSubtle}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={styles.input}
+          />
+          <View style={styles.btnPair}>
+            <TextInput
+              value={sendAmtInput}
+              onChangeText={setSendAmtInput}
+              placeholder="Amount USD (e.g. 5.00)"
+              placeholderTextColor={COLORS.textSubtle}
+              keyboardType="decimal-pad"
+              style={[styles.input, { flex: 1 }]}
+            />
+          </View>
+          <TextInput
+            value={sendMemoInput}
+            onChangeText={setSendMemoInput}
+            placeholder={rtl ? 'ملاحظة اختيارية' : 'Optional note (e.g. Coffee in Cairo)'}
+            placeholderTextColor={COLORS.textSubtle}
+            style={styles.input}
+          />
+          <Pressable
+            disabled={busy || sendingUsdc}
+            onPress={() => void handleSendUsdc()}
+            style={styles.whiteBtn}
+          >
+            {sendingUsdc ? (
+              <ActivityIndicator color={COLORS.bg} />
+            ) : (
+              <Text style={styles.whiteBtnText}>
+                {rtl ? 'إرسال USDC عبر Privy' : 'Sign & Send USD on Base'}
+              </Text>
+            )}
+          </Pressable>
+        </View>
+      )}
+
+      {/* Set @handle / Manual Address Bind */}
+      {showManualBind && (
+        <View style={styles.glassCard}>
+          <Text style={styles.cardHeading}>{rtl ? 'تحديث @handle أو العنوان' : 'Set @handle / Link External Address'}</Text>
           <TextInput
             value={handleInput}
             onChangeText={setHandleInput}
@@ -162,20 +316,17 @@ export function GlobalWalletScreen(props: GlobalWalletScreenProps) {
           />
           <Pressable
             disabled={busy}
-            onPress={() => void props.onBindWallet(addrInput.trim(), handleInput.trim()).then(() => setEditing(false))}
-            style={styles.whiteBtn}
+            onPress={() => void props.onBindWallet(addrInput.trim(), handleInput.trim()).then(() => setShowManualBind(false))}
+            style={styles.ghostBtn}
           >
-            {busy ? <ActivityIndicator color={COLORS.bg} /> : <Text style={styles.whiteBtnText}>{rtl ? 'حفظ المحفظة' : 'Bind Non-Custodial Wallet'}</Text>}
+            {busy ? <ActivityIndicator color={COLORS.white} /> : <Text style={styles.ghostBtnText}>{rtl ? 'حفظ' : 'Save Wallet & @handle'}</Text>}
           </Pressable>
         </View>
       )}
 
-      {/* Global Directory Lookup (@handle / Phone -> Base 0x) */}
+      {/* Global Directory Lookup */}
       <View style={styles.glassCard}>
         <Text style={styles.cardHeading}>{rtl ? 'البحث عن مستلم عالمي' : 'Resolve Global Recipient'}</Text>
-        <Text style={styles.mutedSmall}>
-          {rtl ? 'ابحث برقم الهاتف أو @handle للحصول على عنوان Base فوراً' : 'Look up any Fawran @handle or mobile number to resolve their Base USD address.'}
-        </Text>
         <View style={styles.btnPair}>
           <TextInput
             value={lookupInput}
@@ -203,22 +354,19 @@ export function GlobalWalletScreen(props: GlobalWalletScreenProps) {
               <Text style={styles.resolvedAddr} selectable>{resolved.walletAddress}</Text>
             </View>
             <Pressable
-              onPress={() => void Clipboard.setStringAsync(resolved.walletAddress).then(() => props.onToast(rtl ? 'تم النسخ' : 'Recipient address copied'))}
+              onPress={() => { setSendToInput(resolved.handle || resolved.walletAddress); props.onToast(rtl ? 'تم التحديد للإرسال' : 'Filled recipient for Send'); }}
               style={styles.pillBtn}
             >
-              <Text style={styles.pillBtnText}>{rtl ? 'نسخ' : 'Copy'}</Text>
+              <Text style={styles.pillBtnText}>{rtl ? 'إرسال' : 'Use'}</Text>
             </Pressable>
           </View>
         )}
       </View>
 
-      {/* Verify & Record On-Chain USDC Receipt */}
+      {/* Manual Receipt Verification */}
       {wallet && (
         <View style={styles.glassCard}>
-          <Text style={styles.cardHeading}>{rtl ? 'تأكيد تحويل على الشبكة' : 'Verify Base USDC Receipt'}</Text>
-          <Text style={styles.mutedSmall}>
-            {rtl ? 'أدخل رمز العملية (0x...) للتحقق منها على Base وحفظ الإيصال' : 'Paste a Base USDC transaction hash (0x...) to verify on-chain and record in your receipt history.'}
-          </Text>
+          <Text style={styles.cardHeading}>{rtl ? 'توثيق إيصال تحويل يدوي' : 'Verify External Base Receipt'}</Text>
           <TextInput
             value={txHashInput}
             onChangeText={setTxHashInput}
@@ -231,7 +379,7 @@ export function GlobalWalletScreen(props: GlobalWalletScreenProps) {
           <TextInput
             value={txMemoInput}
             onChangeText={setTxMemoInput}
-            placeholder={rtl ? 'ملاحظة اختيارية' : 'Optional note (e.g. Design invoice)'}
+            placeholder={rtl ? 'ملاحظة اختيارية' : 'Optional note'}
             placeholderTextColor={COLORS.textSubtle}
             style={styles.input}
           />

@@ -15,7 +15,7 @@ import { IconChart, IconHome, IconSettings, IconSparkle } from './src/components
 import { AppFeedback, classifyError } from './src/errors';
 import { Lang, makeKey, MARKETS, money, parseMoney, T, validPhone } from './src/i18n';
 import { BusinessScreen } from './src/screens/BusinessScreen';
-import { GlobalWalletScreen } from './src/screens/GlobalWalletScreen';
+import { GlobalWalletScreen, PreparedUsdcTx } from './src/screens/GlobalWalletScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { PaymentLinkScreen, ReceiptScreen, ReceiveRequestScreen, TopupModal, TransactionDetailScreen } from './src/screens/SecondaryScreens';
@@ -1173,7 +1173,7 @@ export default function App() {
             const res = await api<OnchainWalletResponse>('/onchain/wallet/bind', token, 'POST', {
               walletAddress,
               handle: handle || undefined,
-              provider: 'privy',
+              provider: 'external',
             });
             setOnchainWallet(res);
             showToast(rtl ? 'تم ربط المحفظة بنجاح' : 'Non-custodial wallet bound');
@@ -1183,6 +1183,33 @@ export default function App() {
             setBusy(false);
           }
         }}
+        onSyncPrivy={async (privyAccessToken, handle) => {
+          setBusy(true);
+          try {
+            const res = await api<OnchainWalletResponse>('/onchain/privy/sync', token, 'POST', {
+              privyAccessToken,
+              handle: handle || undefined,
+            });
+            setOnchainWallet(res);
+            showToast(rtl ? 'تم تفعيل محفظة Privy العالمية!' : 'Privy Base wallet synced!');
+          } catch (e) {
+            showError(e);
+          } finally {
+            setBusy(false);
+          }
+        }}
+        onPrepareUsdcSend={async (recipient, amountMinor) => {
+          try {
+            return await api<PreparedUsdcTx>('/onchain/transfers/prepare', token, 'POST', {
+              recipient,
+              amountMinor,
+            });
+          } catch (e) {
+            showError(e);
+            return null;
+          }
+        }}
+        onErrorMsg={(msg) => showFeedback({ tone: 'warning', icon: 'alert', title: rtl ? 'تنبيه' : 'Check details', message: msg })}
         onResolveRecipient={async (query) => {
           setBusy(true);
           try {

@@ -1,6 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { OnchainRpcPort, OnchainService, getOnchainConfig } from '../src/onchain/onchain.module';
+import { OnchainRpcPort, OnchainService, PrivyVerifierPort, encodeErc20Transfer, getOnchainConfig } from '../src/onchain/onchain.module';
 import { makeApp } from './helpers';
 
 const ADDR_A = '0x1111111111111111111111111111111111111111';
@@ -51,12 +51,25 @@ describe('Path 1 Non-Custodial Base USDC & Directory API', () => {
     return res.body.token as string;
   }
 
+  const mockPrivy: PrivyVerifierPort = {
+    async verifyAndGetEmbeddedWallet(accessToken: string) {
+      if (accessToken === 'valid-privy-jwt-token-user-c') {
+        return {
+          privyUserId: 'did:privy:test-user-c',
+          walletAddress: '0x3333333333333333333333333333333333333333',
+        };
+      }
+      throw new Error('bad token');
+    },
+  };
+
   beforeAll(async () => {
     const built = await makeApp();
     app = built.app;
-    // Inject deterministic RPC stub into OnchainService
+    // Inject deterministic RPC & Privy stubs into OnchainService
     const svc = app.get(OnchainService);
     (svc as any).rpc = mockRpc;
+    (svc as any).privy = mockPrivy;
     tokenA = await login('01055551111');
     tokenB = await login('01055552222');
   }, 20_000);
@@ -160,5 +173,36 @@ describe('Path 1 Non-Custodial Base USDC & Directory API', () => {
     expect(page.text).toContain('GLOBAL NON-CUSTODIAL USDC');
     expect(page.text).toContain(ADDR_A);
     expect(page.text).toContain('@ahmed_cairo');
+  });
+
+  it('syncs a Privy embedded wallet via verified JWT and prepares Base USDC transfer calldata', async () => {
+    const tokenC = await login('01055553333');
+    const syncRes = await request(app.getHttpServer())
+      .post('/onchain/privy/sync')
+      .set('Authorization', `Bearer ${tokenC}`)
+      .send({ privyAccessToken: 'valid-privy-jwt-token-user-c', handle: '@mona_global' })
+      .expect(201);
+    expect(syncRes.body.bound).toBe(true);
+    expect(syncRes.body.privyUserId).toBe('did:privy:test-user-c');
+    expect(syncRes.body.wallet.walletAddress).toBe('0x3333333333333333333333333333333333333333');
+    expect(syncRes.body.wallet.handle).toBe('@mona_global');
+
+    // Prepare $12.50 USDC transfer from User A to @mona_global
+    const prep = await request(app.getHttpServer())
+      .post('/onchain/transfers/prepare')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ recipient: '@mona_global', amountMinor: 1250 })
+      .expect(201);
+    expect(prep.body.chainId).toBe(84532);
+    expect(prep.body.to).toBe(getOnchainConfig().usdcAddress);
+    expect(prep.body.amountBaseUnits).toBe('12500000');
+    expect(prep.body.data).toBe(encodeErc20Transfer('0x3333333333333333333333333333333333333333', 12_500_000n));
+
+    // Cannot prepare transfer to self
+    await request(app.getHttpServer())
+      .post('/onchain/transfers/prepare')
+      .set('Authorization', `Bearer ${tokenC}`)
+      .send({ recipient: '@mona_global', amountMinor: 100 })
+      .expect(400);
   });
 });
