@@ -13,7 +13,8 @@
       "distribution": "internal",
       "channel": "preview",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://fawran.5.222.78.67.nip.io"
+        "EXPO_PUBLIC_API_URL": "https://fawran.5.222.78.67.nip.io",
+        "EXPO_PUBLIC_PRIVY_APP_ID": "cmxrbpkct011t0gkyy8csddc1"
       },
       "android": {
         "buildType": "apk"
@@ -22,6 +23,10 @@
     "production": {
       "autoIncrement": true,
       "channel": "production",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://fawran.5.222.78.67.nip.io",
+        "EXPO_PUBLIC_PRIVY_APP_ID": "cmxrbpkct011t0gkyy8csddc1"
+      },
       "android": {
         "buildType": "app-bundle"
       }
