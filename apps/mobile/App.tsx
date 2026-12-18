@@ -12,6 +12,7 @@ import { AuroraBackground } from './src/components/AuroraBackground';
 import { ConfirmPrompt, ConfirmSheet, FeedbackSheet, ToastBanner } from './src/components/FeedbackUI';
 import { GlassSurface } from './src/components/GlassSurface';
 import { IconChart, IconHome, IconSettings, IconSparkle } from './src/components/Icons';
+import { useIsDesktopWeb, WebAppShell, WebHomeDashboard, WebNavKey } from './src/components/WebLayout';
 import { AppFeedback, classifyError } from './src/errors';
 import { Lang, makeKey, MARKETS, money, parseMoney, T, validPhone } from './src/i18n';
 import { BusinessScreen } from './src/screens/BusinessScreen';
@@ -36,6 +37,7 @@ const isSamePhone = (a: string, b: string) => {
 
 export default function App() {
   const privy = useFawranPrivy();
+  const isDesktopWeb = useIsDesktopWeb();
   const [lang, setLang] = useState<Lang>('en');
   const [token, setToken] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'email' | 'phone'>(privy.available ? 'email' : 'phone');
@@ -751,7 +753,7 @@ export default function App() {
         { label: w.fee, value: w.free, highlight: true },
         ...(note.trim() ? [{ label: w.transactionNote, value: note.trim() }] : []),
       ],
-      confirmLabel: rtl ? `تأكيد وإرسال ${money(n)} ${currency}` : `Confirm & Send ${money(n)} ${currency}`,
+      confirmLabel: rtl ? `تأكيد وإرسال ${money(n)} ${activeCurrency}` : `Confirm & Send ${money(n)} ${activeCurrency}`,
       cancelLabel: w.cancel,
       onConfirm: () => executeTransfer(n),
     });
@@ -997,21 +999,151 @@ export default function App() {
     finally { setBusy(false); }
   };
 
-  const renderShell = (content: React.ReactNode, auroraIntensity = 1) => (
-    <View style={[styles.shell, { direction: rtl ? 'rtl' : 'ltr' }]}>
-      <StatusBar barStyle="light-content" />
-      <AuroraBackground intensity={auroraIntensity} />
-      <View style={styles.safe}>{content}</View>
-      <ToastBanner toast={toast} />
-      <FeedbackSheet
-        feedback={feedback}
-        dismissLabel={rtl ? 'حسنًا' : 'Got it'}
-        onDismiss={() => setFeedback(null)}
-        onAction={handleFeedbackAction}
-      />
-      <ConfirmSheet prompt={confirmPrompt} busy={busy} onClose={() => setConfirmPrompt(null)} />
-    </View>
-  );
+  const rampUrl =
+    onchainWallet?.wallet && onchainWallet?.config?.rampProvider && onchainWallet?.config?.rampBaseUrl
+      ? `${onchainWallet.config.rampBaseUrl}?cryptoCurrencyCode=USDC&network=base&walletAddress=${encodeURIComponent(onchainWallet.wallet.walletAddress)}&fiatCurrency=USD&fiatAmount=100`
+      : null;
+
+  const activeWebNav: WebNavKey =
+    page === 'send' ? 'send'
+    : page === 'link' ? 'link'
+    : page === 'request' ? 'request'
+    : page === 'business' ? 'business'
+    : page === 'transaction' ? 'activity'
+    : page === 'receipt' ? 'home'
+    : tab;
+
+  const webHeaderMeta: Record<WebNavKey, { title: string; subtitle: string }> = {
+    home: {
+      title: rtl ? 'نظرة عامة' : 'Overview',
+      subtitle: unifiedUsd
+        ? rtl ? 'محفظة دولار عالمية موحدة · تسوية فورية' : 'Unified Global USD · Live instant settlement'
+        : rtl ? 'رصيدك وتحويلاتك الفورية في مكان واحد' : 'Your balance, quick contacts, and instant transfers',
+    },
+    send: {
+      title: w.sendMoney,
+      subtitle: rtl ? 'أرسل الأموال فوراً عبر @handle أو البريد أو رقم الموبايل' : 'Send money instantly via @handle, email, phone, or 0x address',
+    },
+    link: {
+      title: w.link,
+      subtitle: rtl ? 'أنشئ رابط دفع احترافي وشاركه في ثوانٍ' : 'Create a shareable hosted checkout link in seconds',
+    },
+    request: {
+      title: rtl ? 'استلام و QR' : 'Receive & Requests',
+      subtitle: rtl ? 'رمز الاستلام وطلبات الدفع الواردة والصادرة' : 'Your receive code and incoming/outgoing payment requests',
+    },
+    activity: {
+      title: w.activity,
+      subtitle: rtl ? 'سجل كامل لجميع العمليات والمدفوعات' : 'Search and filter your complete transaction ledger',
+    },
+    rewards: {
+      title: w.rewards,
+      subtitle: rtl ? 'نقاط الولاء وبرامج الإحالة والمكافآت' : 'Loyalty points, tier progress, and referral bonuses',
+    },
+    business: {
+      title: w.business,
+      subtitle: rtl ? 'إدارة حسابك التجاري والفروع والفريق والحملات' : 'Manage merchant accounts, stores, team members, and campaigns',
+    },
+    account: {
+      title: w.account,
+      subtitle: rtl ? 'هوية المحفظة والأمان والجلسات النشطة' : 'Wallet identity, security settings, and active sessions',
+    },
+  };
+
+  const handleWebNavigate = (nav: WebNavKey) => {
+    if (nav === 'send') {
+      setAmount('');
+      setTo('');
+      setNote('');
+      setPage('send');
+      return;
+    }
+    if (nav === 'link') {
+      setLinkUrl('');
+      setPage('link');
+      return;
+    }
+    if (nav === 'request') {
+      setPage('request');
+      void loadReceiveCode();
+      return;
+    }
+    if (nav === 'business') {
+      openBusiness();
+      return;
+    }
+    setPage('tabs');
+    setTab(nav);
+  };
+
+  const pendingIncomingRequests = paymentRequests.filter(
+    (r) => r.direction === 'incoming' && r.status === 'pending',
+  ).length;
+
+  const renderShell = (content: React.ReactNode, auroraIntensity = 1, wrapDesktopSubPage = false) => {
+    const inner =
+      isDesktopWeb && token ? (
+        <WebAppShell
+          activeNav={activeWebNav}
+          title={webHeaderMeta[activeWebNav].title}
+          subtitle={webHeaderMeta[activeWebNav].subtitle}
+          lang={lang}
+          w={w}
+          rtl={rtl}
+          identity={onchainWallet?.wallet?.handle || phone || (rtl ? 'حسابي' : 'Personal')}
+          subIdentity={onchainWallet?.wallet?.email || (unifiedUsd ? 'Global USD' : `${countryCode} · ${currency}`)}
+          walletAddress={onchainWallet?.wallet?.walletAddress ?? null}
+          pendingRequests={pendingIncomingRequests}
+          unifiedUsd={unifiedUsd}
+          onNavigate={handleWebNavigate}
+          onOpenTopup={() => { setAmount(''); setTopup(true); }}
+          onRefresh={() => void refresh()}
+          onSetLang={(l) => void setLanguage(l)}
+          onLogout={() => promptLogout(false)}
+          onToast={(t) => showToast(t)}
+        >
+          {wrapDesktopSubPage ? <View style={styles.desktopSubWrap}>{content}</View> : content}
+        </WebAppShell>
+      ) : (
+        content
+      );
+
+    return (
+      <View style={styles.shell}>
+        <StatusBar barStyle="light-content" />
+        <AuroraBackground intensity={auroraIntensity} />
+        <View style={[styles.safe, isDesktopWeb && { paddingTop: 0 }]}>{inner}</View>
+        {token ? (
+          <TopupModal
+            visible={topup}
+            w={w}
+            rtl={rtl}
+            busy={busy}
+            amount={amount}
+            method={method}
+            unifiedUsd={unifiedUsd}
+            walletAddress={onchainWallet?.wallet?.walletAddress ?? null}
+            isTestnet={onchainWallet?.config?.isTestnet ?? false}
+            rampUrl={rampUrl}
+            explorerUrl={onchainWallet?.wallet?.explorerUrl ?? null}
+            onToast={(t) => showToast(t)}
+            onChangeAmount={setAmount}
+            onChangeMethod={setMethod}
+            onConfirm={() => void doTopup()}
+            onClose={() => setTopup(false)}
+          />
+        ) : null}
+        <ToastBanner toast={toast} />
+        <FeedbackSheet
+          feedback={feedback}
+          dismissLabel={rtl ? 'حسنًا' : 'Got it'}
+          onDismiss={() => setFeedback(null)}
+          onAction={handleFeedbackAction}
+        />
+        <ConfirmSheet prompt={confirmPrompt} busy={busy} onClose={() => setConfirmPrompt(null)} />
+      </View>
+    );
+  };
 
   if (!token) {
     return renderShell(
@@ -1093,6 +1225,7 @@ export default function App() {
         onBack={() => setPage('tabs')}
       />,
       0.85,
+      true,
     );
   }
 
@@ -1114,6 +1247,7 @@ export default function App() {
         onBack={() => setPage('tabs')}
       />,
       0.85,
+      true,
     );
   }
 
@@ -1129,6 +1263,7 @@ export default function App() {
         onBack={() => setPage('tabs')}
       />,
       0.85,
+      true,
     );
   }
 
@@ -1143,6 +1278,7 @@ export default function App() {
         onDone={() => { setPage('tabs'); setTab('home'); }}
       />,
       1,
+      true,
     );
   }
 
@@ -1369,205 +1505,246 @@ export default function App() {
         }}
       />,
       0.75,
+      true,
     );
   }
-
-  const rampUrl =
-    onchainWallet?.wallet && onchainWallet?.config?.rampProvider && onchainWallet?.config?.rampBaseUrl
-      ? `${onchainWallet.config.rampBaseUrl}?cryptoCurrencyCode=USDC&network=base&walletAddress=${encodeURIComponent(onchainWallet.wallet.walletAddress)}&fiatCurrency=USD&fiatAmount=100`
-      : null;
 
   return renderShell(
     <View style={{ flex: 1 }}>
       {tab === 'home' && (
-        <HomeScreen
-          lang={lang}
-          w={w}
-          rtl={rtl}
-          phone={phone}
-          handle={onchainWallet?.wallet?.handle ?? null}
-          unifiedUsd={unifiedUsd}
-          displayCurrency={displayCurrency}
-          usdRates={onchainWallet?.rates}
-          contacts={directoryContacts}
-          balance={activeBalance}
-          balanceVisible={balanceVisible}
-          currency={activeCurrency}
-          wallets={wallets}
-          tx={unifiedTx}
-          paymentRequests={paymentRequests}
-          refreshing={refreshing}
-          onRefresh={() => void refresh()}
-          onToggleBalanceVisible={() => setBalanceVisible((v) => !v)}
-          onSelectCurrency={(c) => {
-            if (unifiedUsd) {
-              setDisplayCurrency(c);
-              showToast(rtl ? `عرض المعادل بعملة ${c}` : `Showing live ${c} equivalent`, 'info');
-            } else {
-              void createCurrencyWallet(c);
-            }
-          }}
-          onOpenSend={(prefill) => {
-            setAmount('');
-            setTo(prefill || '');
-            setNote('');
-            setPage('send');
-          }}
-          onOpenReceive={() => {
-            setPage('request');
-            void loadReceiveCode();
-          }}
-          onOpenTopup={() => {
-            setAmount('');
-            setTopup(true);
-          }}
-          onOpenLink={() => {
-            setLinkUrl('');
-            setPage('link');
-          }}
-          onOpenBusiness={openBusiness}
-          onOpenActivity={() => setTab('activity')}
-          onSelectTx={(item) => {
-            setSelectedTx(item);
-            setPage('transaction');
-          }}
-        />
+        isDesktopWeb ? (
+          <WebHomeDashboard
+            lang={lang}
+            w={w}
+            rtl={rtl}
+            phone={phone}
+            handle={onchainWallet?.wallet?.handle ?? null}
+            walletAddress={onchainWallet?.wallet?.walletAddress ?? null}
+            unifiedUsd={unifiedUsd}
+            displayCurrency={displayCurrency}
+            usdRates={onchainWallet?.rates}
+            contacts={directoryContacts}
+            balance={activeBalance}
+            balanceVisible={balanceVisible}
+            currency={activeCurrency}
+            wallets={wallets}
+            tx={unifiedTx}
+            rewards={rewards}
+            paymentRequests={paymentRequests}
+            onToggleBalanceVisible={() => setBalanceVisible((v) => !v)}
+            onSelectCurrency={(c) => {
+              if (unifiedUsd) {
+                setDisplayCurrency(c);
+                showToast(rtl ? `عرض المعادل بعملة ${c}` : `Showing live ${c} equivalent`, 'info');
+              } else {
+                void createCurrencyWallet(c);
+              }
+            }}
+            onOpenSend={(prefill) => {
+              setAmount('');
+              setTo(prefill || '');
+              setNote('');
+              setPage('send');
+            }}
+            onOpenReceive={() => {
+              setPage('request');
+              void loadReceiveCode();
+            }}
+            onOpenTopup={() => {
+              setAmount('');
+              setTopup(true);
+            }}
+            onOpenLink={() => {
+              setLinkUrl('');
+              setPage('link');
+            }}
+            onOpenActivity={() => setTab('activity')}
+            onOpenRewards={() => setTab('rewards')}
+            onSelectTx={(item) => {
+              setSelectedTx(item);
+              setPage('transaction');
+            }}
+            onToast={(t) => showToast(t)}
+          />
+        ) : (
+          <HomeScreen
+            lang={lang}
+            w={w}
+            rtl={rtl}
+            phone={phone}
+            handle={onchainWallet?.wallet?.handle ?? null}
+            unifiedUsd={unifiedUsd}
+            displayCurrency={displayCurrency}
+            usdRates={onchainWallet?.rates}
+            contacts={directoryContacts}
+            balance={activeBalance}
+            balanceVisible={balanceVisible}
+            currency={activeCurrency}
+            wallets={wallets}
+            tx={unifiedTx}
+            paymentRequests={paymentRequests}
+            refreshing={refreshing}
+            onRefresh={() => void refresh()}
+            onToggleBalanceVisible={() => setBalanceVisible((v) => !v)}
+            onSelectCurrency={(c) => {
+              if (unifiedUsd) {
+                setDisplayCurrency(c);
+                showToast(rtl ? `عرض المعادل بعملة ${c}` : `Showing live ${c} equivalent`, 'info');
+              } else {
+                void createCurrencyWallet(c);
+              }
+            }}
+            onOpenSend={(prefill) => {
+              setAmount('');
+              setTo(prefill || '');
+              setNote('');
+              setPage('send');
+            }}
+            onOpenReceive={() => {
+              setPage('request');
+              void loadReceiveCode();
+            }}
+            onOpenTopup={() => {
+              setAmount('');
+              setTopup(true);
+            }}
+            onOpenLink={() => {
+              setLinkUrl('');
+              setPage('link');
+            }}
+            onOpenBusiness={openBusiness}
+            onOpenActivity={() => setTab('activity')}
+            onSelectTx={(item) => {
+              setSelectedTx(item);
+              setPage('transaction');
+            }}
+          />
+        )
       )}
 
       {tab === 'activity' && (
-        <ActivityScreen
-          lang={lang}
-          w={w}
-          rtl={rtl}
-          currency={activeCurrency}
-          tx={unifiedTx}
-          filter={activityFilter}
-          search={activitySearch}
-          refreshing={refreshing}
-          onChangeFilter={setActivityFilter}
-          onChangeSearch={setActivitySearch}
-          onRefresh={() => void refresh()}
-          onSelectTx={(item) => {
-            setSelectedTx(item);
-            setPage('transaction');
-          }}
-        />
+        <View style={isDesktopWeb ? styles.desktopSubWrap : { flex: 1 }}>
+          <ActivityScreen
+            lang={lang}
+            w={w}
+            rtl={rtl}
+            currency={activeCurrency}
+            tx={unifiedTx}
+            filter={activityFilter}
+            search={activitySearch}
+            refreshing={refreshing}
+            onChangeFilter={setActivityFilter}
+            onChangeSearch={setActivitySearch}
+            onRefresh={() => void refresh()}
+            onSelectTx={(item) => {
+              setSelectedTx(item);
+              setPage('transaction');
+            }}
+          />
+        </View>
       )}
 
       {tab === 'rewards' && (
-        <RewardsScreen
-          lang={lang}
-          w={w}
-          rtl={rtl}
-          rewards={rewards}
-          referralInput={referralInput}
-          busy={busy}
-          refreshing={refreshing}
-          onChangeReferral={setReferralInput}
-          onClaimReferral={() => void claimReferral()}
-          onRefresh={() => void refresh()}
-          onToast={(t) => showToast(t)}
-        />
+        <View style={isDesktopWeb ? styles.desktopSubWrap : { flex: 1 }}>
+          <RewardsScreen
+            lang={lang}
+            w={w}
+            rtl={rtl}
+            rewards={rewards}
+            referralInput={referralInput}
+            busy={busy}
+            refreshing={refreshing}
+            onChangeReferral={setReferralInput}
+            onClaimReferral={() => void claimReferral()}
+            onRefresh={() => void refresh()}
+            onToast={(t) => showToast(t)}
+          />
+        </View>
       )}
 
       {tab === 'account' && (
-        <AccountScreen
-          lang={lang}
-          w={w}
-          rtl={rtl}
-          phone={phone}
-          email={onchainWallet?.wallet?.email ?? null}
-          handle={onchainWallet?.wallet?.handle ?? null}
-          walletAddress={onchainWallet?.wallet?.walletAddress ?? null}
-          currency={activeCurrency}
-          sessions={sessions}
-          busy={busy}
-          onSetLang={(l) => void setLanguage(l)}
-          onOpenBusiness={openBusiness}
-          onUpdateHandle={
-            onchainWallet?.wallet
-              ? async (newHandle) => {
-                  setBusy(true);
-                  try {
-                    const updated = await api<OnchainWalletResponse>('/onchain/wallet/bind', token, 'POST', {
-                      walletAddress: onchainWallet.wallet!.walletAddress,
-                      handle: newHandle,
-                      provider: onchainWallet.wallet!.provider,
-                    });
-                    setOnchainWallet(updated);
-                    showToast(rtl ? `تم تحديث الاسم إلى ${updated.wallet?.handle}` : `Handle updated to ${updated.wallet?.handle}`);
-                  } catch (e) {
-                    showError(e);
-                  } finally {
-                    setBusy(false);
+        <View style={isDesktopWeb ? styles.desktopSubWrap : { flex: 1 }}>
+          <AccountScreen
+            lang={lang}
+            w={w}
+            rtl={rtl}
+            phone={phone}
+            email={onchainWallet?.wallet?.email ?? null}
+            handle={onchainWallet?.wallet?.handle ?? null}
+            walletAddress={onchainWallet?.wallet?.walletAddress ?? null}
+            currency={activeCurrency}
+            sessions={sessions}
+            busy={busy}
+            onSetLang={(l) => void setLanguage(l)}
+            onOpenBusiness={openBusiness}
+            onUpdateHandle={
+              onchainWallet?.wallet
+                ? async (newHandle) => {
+                    setBusy(true);
+                    try {
+                      const updated = await api<OnchainWalletResponse>('/onchain/wallet/bind', token, 'POST', {
+                        walletAddress: onchainWallet.wallet!.walletAddress,
+                        handle: newHandle,
+                        provider: onchainWallet.wallet!.provider,
+                      });
+                      setOnchainWallet(updated);
+                      showToast(rtl ? `تم تحديث الاسم إلى ${updated.wallet?.handle}` : `Handle updated to ${updated.wallet?.handle}`);
+                    } catch (e) {
+                      showError(e);
+                    } finally {
+                      setBusy(false);
+                    }
                   }
-                }
-              : undefined
-          }
-          onRevokeSession={(id) => void revokeSession(id)}
-          onLogout={() => promptLogout(false)}
-          onLogoutAll={() => promptLogout(true)}
-          onToast={(t) => showToast(t)}
-        />
+                : undefined
+            }
+            onRevokeSession={(id) => void revokeSession(id)}
+            onLogout={() => promptLogout(false)}
+            onLogoutAll={() => promptLogout(true)}
+            onToast={(t) => showToast(t)}
+          />
+        </View>
       )}
 
-      {/* Floating Glass Pill Bottom Dock with luminous bottom-arc active dome */}
-      <View pointerEvents="box-none" style={styles.dockWrap}>
-        <GlassSurface variant="card" radius={34} style={[styles.dock, { flexDirection: rtl ? 'row-reverse' : 'row' }]}>
-          {[
-            { id: 'home' as const, label: w.home, icon: (a: boolean) => <IconHome size={18} color={a ? COLORS.white : 'rgba(255,255,255,0.45)'} filled={a} /> },
-            { id: 'activity' as const, label: w.activity, icon: (a: boolean) => <IconChart size={18} color={a ? COLORS.white : 'rgba(255,255,255,0.45)'} strokeWidth={1.5} /> },
-            { id: 'rewards' as const, label: w.rewards, icon: (a: boolean) => <IconSparkle size={18} color={a ? COLORS.white : 'rgba(255,255,255,0.45)'} strokeWidth={1.5} /> },
-            { id: 'account' as const, label: w.account, icon: (a: boolean) => <IconSettings size={18} color={a ? COLORS.white : 'rgba(255,255,255,0.45)'} strokeWidth={1.5} /> },
-          ].map((item) => {
-            const active = tab === item.id;
-            return (
-              <Pressable
-                key={item.id}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                onPress={() => setTab(item.id)}
-                style={{ flex: 1 }}
-              >
-                {active ? (
-                  <GlassSurface variant="dockActive" radius={28} style={styles.dockItem}>
-                    {item.icon(true)}
-                    <Text style={[styles.dockLabel, styles.dockLabelActive]} numberOfLines={1}>
-                      {item.label}
-                    </Text>
-                  </GlassSurface>
-                ) : (
-                  <View style={styles.dockItem}>
-                    {item.icon(false)}
-                    <Text style={styles.dockLabel} numberOfLines={1}>
-                      {item.label}
-                    </Text>
-                  </View>
-                )}
-              </Pressable>
-            );
-          })}
-        </GlassSurface>
-      </View>
-
-      <TopupModal
-        visible={topup}
-        w={w}
-        rtl={rtl}
-        busy={busy}
-        amount={amount}
-        method={method}
-        unifiedUsd={unifiedUsd}
-        walletAddress={onchainWallet?.wallet?.walletAddress ?? null}
-        isTestnet={onchainWallet?.config?.isTestnet ?? false}
-        rampUrl={rampUrl}
-        explorerUrl={onchainWallet?.wallet?.explorerUrl ?? null}
-        onToast={(t) => showToast(t)}
-        onChangeAmount={setAmount}
-        onChangeMethod={setMethod}
-        onConfirm={() => void doTopup()}
-        onClose={() => setTopup(false)}
-      />
+      {/* Floating Glass Pill Bottom Dock (Mobile / Compact Viewports Only) */}
+      {!isDesktopWeb && (
+        <View pointerEvents="box-none" style={styles.dockWrap}>
+          <GlassSurface variant="card" radius={34} style={[styles.dock, { flexDirection: rtl ? 'row-reverse' : 'row' }]}>
+            {[
+              { id: 'home' as const, label: w.home, icon: (a: boolean) => <IconHome size={18} color={a ? COLORS.white : 'rgba(255,255,255,0.45)'} filled={a} /> },
+              { id: 'activity' as const, label: w.activity, icon: (a: boolean) => <IconChart size={18} color={a ? COLORS.white : 'rgba(255,255,255,0.45)'} strokeWidth={1.5} /> },
+              { id: 'rewards' as const, label: w.rewards, icon: (a: boolean) => <IconSparkle size={18} color={a ? COLORS.white : 'rgba(255,255,255,0.45)'} strokeWidth={1.5} /> },
+              { id: 'account' as const, label: w.account, icon: (a: boolean) => <IconSettings size={18} color={a ? COLORS.white : 'rgba(255,255,255,0.45)'} strokeWidth={1.5} /> },
+            ].map((item) => {
+              const active = tab === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => setTab(item.id)}
+                  style={{ flex: 1 }}
+                >
+                  {active ? (
+                    <GlassSurface variant="dockActive" radius={28} style={styles.dockItem}>
+                      {item.icon(true)}
+                      <Text style={[styles.dockLabel, styles.dockLabelActive]} numberOfLines={1}>
+                        {item.label}
+                      </Text>
+                    </GlassSurface>
+                  ) : (
+                    <View style={styles.dockItem}>
+                      {item.icon(false)}
+                      <Text style={styles.dockLabel} numberOfLines={1}>
+                        {item.label}
+                      </Text>
+                    </View>
+                  )}
+                </Pressable>
+              );
+            })}
+          </GlassSurface>
+        </View>
+      )}
     </View>,
     tab === 'home' ? 1 : 0.72,
   );
@@ -1581,6 +1758,14 @@ const styles = StyleSheet.create({
   safe: {
     flex: 1,
     paddingTop: TOP_INSET,
+  },
+  desktopSubWrap: {
+    flex: 1,
+    width: '100%',
+    maxWidth: 880,
+    alignSelf: 'center',
+    paddingTop: 12,
+    paddingHorizontal: 16,
   },
   dockWrap: {
     position: 'absolute',

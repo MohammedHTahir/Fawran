@@ -70,12 +70,26 @@ const pwaHead = `
         overflow: hidden;
         background: #070709;
       }
-      @media (min-width: 500px) {
+      @media (min-width: 500px) and (max-width: 919px) {
         body {
           background: radial-gradient(circle at 30% 10%, rgba(166,34,53,0.22), transparent 55%), #040407;
         }
         #root {
           box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75);
+        }
+      }
+      @media (min-width: 920px) {
+        body {
+          display: block;
+          padding-top: 0;
+          padding-bottom: 0;
+          background: #070709;
+        }
+        #root {
+          max-width: none;
+          width: 100%;
+          height: 100vh;
+          box-shadow: none;
         }
       }
     </style>
